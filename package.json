@@ -48,9 +48,9 @@
   },
   "homepage": "https://github.com/sh1nj1/cli-openai-proxy#readme",
   "dependencies": {
-    "@paperclipai/adapter-claude-local": "2026.722.0",
-    "@paperclipai/adapter-codex-local": "2026.722.0",
-    "@paperclipai/adapter-utils": "2026.722.0",
+    "@paperclipai/adapter-claude-local": "2026.824.1",
+    "@paperclipai/adapter-codex-local": "2026.824.1",
+    "@paperclipai/adapter-utils": "2026.824.1",
     "express": "^4.21.2",
     "node-pty": "^1.1.0",
     "uuid": "^11.0.5"
