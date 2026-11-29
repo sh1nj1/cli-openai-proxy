@@ -92,6 +92,7 @@ export function initializeGatewaySecurity(userWorkerRoutingActive = false) {
  */
 export function createApp(config: AppConfig = {}): Express {
   const app = express();
+  app.set("query parser", "extended");
   const role = config.role ?? "gateway";
   const userWorkerProxy = config.userWorkerProxy;
   let onAuthorizedProvisioningUrl: AppConfig["onAuthorizedProvisioningUrl"];
@@ -175,7 +176,7 @@ export function createApp(config: AppConfig = {}): Express {
   });
 
   // Handle OPTIONS preflight
-  app.options("*", (_req: Request, res: Response) => {
+  app.options(/.*/, (_req: Request, res: Response) => {
     res.sendStatus(200);
   });
 
