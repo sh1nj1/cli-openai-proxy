@@ -1081,3 +1081,41 @@ test("codex-jsonl mode emits tool_events for tool items but not agent messages",
   await closed;
   assert.deepEqual(events.map((e) => [e.phase, e.name]), [["call", "command_execution"], ["result", "command_execution"]]);
 });
+
+test("holds per-turn results until exit so a background-task resume is not cut off", async () => {
+  // `claude -p` ends turn 1 with a `result`, waits for a background task, then runs
+  // turn 2 and emits another. routes.ts closes the response on `result`, so an early
+  // emit would drop everything turn 2 says.
+  const secondResult = JSON.stringify({
+    type: "result", subtype: "success", is_error: false, result: "Done",
+    session_id: "s", total_cost_usd: 0.2, duration_ms: 1, duration_api_ms: 1,
+    num_turns: 1, usage: { input_tokens: 2, output_tokens: 3 }, modelUsage: {},
+  }) + "\n";
+  let emittedBeforeExit = 0;
+  const runner = new PaperclipRunner(async (ctx) => {
+    await ctx.onLog("stdout", deltaLine);
+    await ctx.onLog("stdout", resultLine);
+    emittedBeforeExit = results.length;
+    await ctx.onLog("stdout", deltaLine);
+    await ctx.onLog("stdout", secondResult);
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s" };
+  }, { engine: "cli", command: "claude" });
+  const deltas: string[] = [];
+  const results: ClaudeCliResult[] = [];
+  const closed = new Promise<void>((resolve) => {
+    runner.on("content_delta", (ev: ClaudeCliStreamEvent) => { deltas.push(ev.event.delta?.text || ""); });
+    runner.on("result", (r: ClaudeCliResult) => { results.push(r); });
+    runner.on("close", () => resolve());
+  });
+
+  await runner.start("hello prompt", {});
+  await closed;
+
+  assert.equal(emittedBeforeExit, 0, "no result while the run is still alive");
+  assert.deepEqual(deltas, ["Hi", "\n\n", "Hi"]);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].result, "Done");
+  assert.equal(results[0].total_cost_usd, 0.2);
+  assert.equal(results[0].usage.input_tokens, 7);
+  assert.equal(results[0].usage.output_tokens, 4);
+});
