@@ -2,6 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {
   getBgWaitCeilingMs,
+  getTerminalResultGraceMs,
   DEFAULT_BG_WAIT_CEILING_MS,
   getTimeoutMs,
   DEFAULT_TIMEOUT_MS,
@@ -197,5 +198,28 @@ describe("per-user worker configuration", () => {
       process.env.USER_WORKER_CONNECT_TIMEOUT_MS = invalid;
       assert.equal(getWorkerConnectTimeoutMs(), 15_000);
     }
+  });
+});
+
+describe("getTerminalResultGraceMs", () => {
+  const saved = process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS;
+    else process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = saved;
+  });
+
+  it("never kills a run the unbounded bg-wait is still keeping alive", () => {
+    delete process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS;
+    assert.equal(getTerminalResultGraceMs(), 2 ** 31 - 1);
+  });
+
+  it("outlasts a bounded bg-wait ceiling", () => {
+    process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = "600000";
+    assert.equal(getTerminalResultGraceMs(), 660000);
+  });
+
+  it("stays within setTimeout's range", () => {
+    process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = String(2 ** 31);
+    assert.equal(getTerminalResultGraceMs(), 2 ** 31 - 1);
   });
 });

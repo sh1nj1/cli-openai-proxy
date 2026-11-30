@@ -19,7 +19,7 @@ import { CodexJsonlParser } from "./codex-jsonl-parser.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
-import { blankedProxySecrets, getBgWaitCeilingMs } from "../config.js";
+import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
 import { getProvisionedAuthEnv, getProvisionedCredential } from "../auth/token-store.js";
 import {
   currentWorkspaceContext,
@@ -86,6 +86,13 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   // The model the run announced at init. Nothing later says which chain a
   // modelUsage entry belongs to, so this is the only handle on the main chain.
   private mainChainModel: string | null = null;
+  // `claude -p` emits one `result` per turn: after the first turn it keeps running
+  // while background tasks (subagents, background shells) finish, then resumes with
+  // another turn. routes.ts ends the response on `result`, so only the last one may
+  // reach it — held here and emitted on process exit. `usage` is per-turn (summed),
+  // while total_cost_usd/modelUsage are already run-cumulative (last wins).
+  private pendingResult: ClaudeCliResult | null = null;
+  private turnEnded = false;
 
   private readonly model?: string;
   private readonly promptInjection: PromptInjection;
@@ -237,6 +244,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         ...(this.model ? { model: this.model } : {}),
         dangerouslySkipPermissions: true,
         timeoutSec,
+        terminalResultCleanupGraceMs: getTerminalResultGraceMs(),
         extraArgs,
         env: {
           CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(getBgWaitCeilingMs()),
@@ -303,6 +311,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         // return a 200 with empty/partial output instead of the 429/401/500 the OpenAI
         // contract expects.
         const failed = this.streamErrored || this.isErrorResult(result);
+        if (this.pendingResult && !failed) this.emit("result", this.stampMainChain(this.pendingResult));
         if (this.outputMode === "codex-jsonl" && !failed) {
           // codex's final answer lives in result.summary; synthesize it only for a
           // successful run (a failure falls through to the shared handling below).
@@ -476,7 +485,17 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         this.emit("message", message);
         for (const event of tools.extract(message)) this.emit("tool_event", event);
       },
-      onContentDelta: (event) => this.emit("content_delta", event),
+      onContentDelta: (event) => {
+        // A resumed turn's text would otherwise run straight into the previous one.
+        if (this.turnEnded) {
+          this.turnEnded = false;
+          this.emit("content_delta", {
+            ...event,
+            event: { type: "content_block_delta", delta: { type: "text_delta", text: "\n\n" } },
+          });
+        }
+        this.emit("content_delta", event);
+      },
       onAssistant: (message) => this.emit("assistant", message),
       onResult: (message) => {
         const result = message as ClaudeCliResult;
@@ -497,7 +516,9 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
             || `Paperclip adapter run failed (subtype: ${result.subtype})`;
           return;
         }
-        this.emit("result", this.stampMainChain(result));
+        const prev = this.pendingResult?.usage;
+        this.pendingResult = prev ? { ...result, usage: sumUsage(prev, result.usage) } : result;
+        this.turnEnded = true;
       },
       onRaw: (line) => this.emit("raw", line),
     };
@@ -532,4 +553,15 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
       try { process.kill(this.pid, signal); } catch { /* already gone */ }
     }
   }
+}
+
+function sumUsage(a: ClaudeCliResult["usage"], b: ClaudeCliResult["usage"]): ClaudeCliResult["usage"] {
+  const add = (x?: number, y?: number) => (x ?? 0) + (y ?? 0);
+  return {
+    ...b,
+    input_tokens: add(a.input_tokens, b.input_tokens),
+    output_tokens: add(a.output_tokens, b.output_tokens),
+    cache_creation_input_tokens: add(a.cache_creation_input_tokens, b.cache_creation_input_tokens),
+    cache_read_input_tokens: add(a.cache_read_input_tokens, b.cache_read_input_tokens),
+  };
 }
