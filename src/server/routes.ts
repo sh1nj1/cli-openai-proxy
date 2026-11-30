@@ -68,7 +68,7 @@ export async function handleChatCompletions(
   res: Response
 ): Promise<void> {
   const requestId = uuidv4().replace(/-/g, "").slice(0, 24);
-  const body = req.body as OpenAIChatRequest;
+  const body = (req.body ?? {}) as OpenAIChatRequest;
   const stream = body.stream === true;
   const requestedModel = body.model || DEFAULT_MODEL;
   const startTime = Date.now();
