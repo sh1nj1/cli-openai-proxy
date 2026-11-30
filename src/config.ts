@@ -132,6 +132,20 @@ export function getBgWaitCeilingMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_BG_WAIT_CEILING_MS;
 }
 
+// setTimeout's ceiling; a larger delay overflows and fires after ~1ms.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// Grace the Paperclip claude adapter allows after the first stream-json `result`
+// before it SIGTERMs the CLI. Its 5s default assumes `result` means "done", but
+// `claude -p` emits `result` at the end of the first turn and then keeps running
+// until background tasks finish and the resumed turn completes — the default
+// killed exactly those runs. The CLI now exits on its own, so this only has to
+// outlast the bg-wait ceiling.
+export function getTerminalResultGraceMs(): number {
+  const ceiling = getBgWaitCeilingMs();
+  return ceiling > 0 ? Math.min(ceiling + 60_000, MAX_TIMER_MS) : MAX_TIMER_MS;
+}
+
 export function userWorkerModeEnabled(): boolean {
   const raw = process.env.USER_WORKER_MODE;
   if (raw === undefined) return false;
