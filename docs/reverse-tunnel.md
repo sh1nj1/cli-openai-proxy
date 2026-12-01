@@ -32,22 +32,20 @@ host. Contain that separately:
 
 - Run the proxy on a dedicated VM/host with least privilege, and restrict its
   egress to Collavre and the LLM APIs.
-- Turn off what Collavre does not need — `TUNNEL_ALLOW_ADMIN=false` blocks the
-  credential-mutating `/v1/auth/*` and `/v1/provision*` routes over the tunnel.
-- Keep `API_KEYS` / `AUTH_ADMIN_KEYS` set; relayed requests still have to
-  present them, exactly like direct ones.
+- Relayed requests still have to present the completion / admin keys, exactly
+  like direct ones. Collavre hands the proxy those keys at start (see
+  [Gateway settings](#get-gateway_tunnelconfig)); they live only in memory.
 - Revoke the gateway credential in Collavre if the host is retired or suspect.
 
 ## Setup
 
-1. In Collavre, create an agent gateway in **reverse** mode and copy its
-   one-time registration token.
+1. In Collavre, create an agent gateway in **reverse** mode (leave the keys
+   blank to have them generated) and copy its one-time registration token.
 2. Start the proxy with:
 
    ```bash
    COLLAVRE_URL=https://collavre.example.com \
    COLLAVRE_REGISTRATION_TOKEN=<one-time token> \
-   API_KEYS=<completion key> AUTH_ADMIN_KEYS=<admin key> \
    cli-openai-proxy
    ```
 
@@ -55,27 +53,34 @@ host. Contain that separately:
    `~/.cli-openai-proxy/tunnel-credential.json` (mode 0600). Later starts reuse
    it, so the registration token can be removed from the environment.
 
-Alternatively supply a credential directly with `COLLAVRE_GATEWAY_TOKEN`
-(nothing is written to disk).
+On every start, before it listens, the proxy fetches the gateway's settings
+from Collavre and installs them:
+
+| Collavre gateway field | Becomes |
+|------------------------|---------|
+| admin key | added to `AUTH_ADMIN_KEYS` (CLI login, provisioning) |
+| completion key | added to `API_KEYS` |
+| identity secret | `USER_IDENTITY_HMAC_SECRET`, with `USER_WORKER_MODE` only |
+| provisioning | `PROVISION_SYNC=1` unless `PROVISION_SYNC` is set explicitly |
+
+Keys you set yourself are kept alongside, so other callers keep working. A key
+changed in Collavre takes effect at the proxy's next restart. Per-user worker
+mode (`USER_WORKER_MODE`) is a host setup and stays an explicit setting.
 
 | Env var | Default | Meaning |
 |---------|---------|---------|
 | `COLLAVRE_URL` | *(unset)* | Collavre origin to dial. Unset = tunnel off |
 | `COLLAVRE_REGISTRATION_TOKEN` | *(unset)* | One-time token exchanged for a credential on first start |
-| `COLLAVRE_GATEWAY_TOKEN` | *(unset)* | Long-lived credential; takes precedence over the stored one |
-| `TUNNEL_CREDENTIAL_FILE` | `~/.cli-openai-proxy/tunnel-credential.json` | Where an exchanged credential is kept |
-| `TUNNEL_NAME` | hostname | Name reported to Collavre |
+| `TUNNEL_CREDENTIAL_FILE` | `~/.cli-openai-proxy/tunnel-credential.json` | Where an exchanged credential is kept (mount a volume in containers) |
 | `TUNNEL_MAX_CONCURRENCY` | `4` (max 64) | Jobs run at once |
-| `TUNNEL_ALLOW_ADMIN` | `true` | `false` refuses `/v1/auth/*` and `/v1/provision*` over the tunnel |
-| `TUNNEL_POLL_WAIT_SECONDS` | `25` (max 60) | Long-poll hold requested from Collavre |
 | `TUNNEL_ALLOW_INSECURE` | *(unset)* | Allow `http://` to a non-loopback Collavre (trusted networks only) |
 
-`COLLAVRE_REGISTRATION_TOKEN` and `COLLAVRE_GATEWAY_TOKEN` are proxy-only
-secrets: they are removed from the process environment before any CLI starts.
+`COLLAVRE_REGISTRATION_TOKEN` is a proxy-only secret: it is removed from the
+process environment before any CLI starts.
 The stored credential file is readable by the proxy's OS user, which is also the
 user the CLIs run as unless `USER_WORKER_MODE` is on — in single-user mode a
-completion caller could read it, as it could any file of that user. Prefer
-per-user worker mode, or `COLLAVRE_GATEWAY_TOKEN`, where that matters.
+completion caller could read it, as it could any file of that user — and with
+it fetch the gateway settings. Prefer per-user worker mode where that matters.
 
 ## Wire protocol
 
@@ -93,9 +98,25 @@ Collavre implements these endpoints; the proxy is the client. All requests carry
 treated as a permanent configuration error and the proxy exits; 5xx, 408, 429
 and network errors are retried with backoff.
 
-### `GET /gateway_tunnel/jobs?capacity=N&wait=S`
+### `GET /gateway_tunnel/config`
 
-Long poll. Collavre holds the request up to `S` seconds and returns at most `N`
+Fetched once per start, before the local server listens.
+
+```json
+{ "admin_key": "…", "completion_key": "…", "identity_secret": "…",
+  "workspace_mode": "shared", "provisioning": true }
+```
+
+`completion_key` and `identity_secret` may be `null`; `workspace_mode` is
+`shared` or `per_user`. `401`/`403` deletes the stored credential (and, if a
+fresh `COLLAVRE_REGISTRATION_TOKEN` is set, registers again); `404` means an
+older Collavre — the proxy starts with its env keys only; anything else is
+retried with backoff, since without the keys it could not authenticate
+Collavre's requests. Collavre should answer with `Cache-Control: no-store`.
+
+### `GET /gateway_tunnel/jobs?capacity=N&wait=25`
+
+Long poll. Collavre holds the request up to `wait` seconds and returns at most `N`
 jobs. Each poll also serves as the gateway's heartbeat (`X-Gateway-Name`).
 
 - `200 {"jobs": [{"id", "method", "path", "headers", "body_base64"}]}`
@@ -109,10 +130,11 @@ A job is a plain HTTP request for the local proxy. `id` matches
 Only these routes are relayed; anything else is answered `403` without reaching
 the local server:
 
-| Route | Condition |
+| Route | Key the proxy then checks |
 |-------|-----------|
-| `/health`, `/health/ready`, `/v1/models`, `/v1/chat/completions` | always |
-| `/v1/auth/…`, `/v1/provision…` | unless `TUNNEL_ALLOW_ADMIN=false` |
+| `/health`, `/health/ready` | none |
+| `/v1/models`, `/v1/chat/completions` | completion key |
+| `/v1/auth/…`, `/v1/provision…` | admin key |
 
 Hop-by-hop, `Host`, `Content-Length` and `X-Forwarded-*` headers are dropped;
 everything else (including `Authorization` and identity headers) is passed on,

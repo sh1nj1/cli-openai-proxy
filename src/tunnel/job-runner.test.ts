@@ -90,7 +90,7 @@ describe("runJob", () => {
         headers: { Authorization: "Bearer k", Host: "evil", "Content-Type": "application/json" },
         body_base64: Buffer.from('{"hi":1}').toString("base64"),
       },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post },
+      { localBase: local.url, postEvents: rec.post },
     );
     assert.equal(outcome, "completed");
     assert.deepEqual(rec.events.map((e) => e.seq), rec.events.map((_, i) => i));
@@ -108,7 +108,7 @@ describe("runJob", () => {
     const rec = recorder();
     const outcome = await runJob(
       { id: "j2", method: "GET", path: "/health", body_base64: "eA==" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post },
+      { localBase: local.url, postEvents: rec.post },
     );
     assert.equal(outcome, "completed");
     const head = rec.events[0] as { headers: Record<string, string> };
@@ -121,7 +121,7 @@ describe("runJob", () => {
     const rec = recorder();
     const outcome = await runJob(
       { id: "j3", method: "GET", path: "/v1/models" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post, flushIntervalMs: 1, maxBatchBytes: 8 },
+      { localBase: local.url, postEvents: rec.post, flushIntervalMs: 1, maxBatchBytes: 8 },
     );
     assert.equal(outcome, "completed");
     assert.equal(decodeChunks(rec.events), "data: 0\n\ndata: 1\n\ndata: 2\n\ndata: [DONE]\n\n");
@@ -131,7 +131,7 @@ describe("runJob", () => {
     const rec = recorder();
     const outcome = await runJob(
       { id: "j4", method: "DELETE", path: "/v1/auth/claude/sessions/s1" },
-      { localBase: local.url, allowAdmin: true, postEvents: rec.post },
+      { localBase: local.url, postEvents: rec.post },
     );
     assert.equal(outcome, "completed");
     assert.deepEqual(rec.events.map((e) => e.type), ["head", "end"]);
@@ -141,10 +141,9 @@ describe("runJob", () => {
     const rec = recorder();
     let fetched = false;
     const outcome = await runJob(
-      { id: "j5", method: "POST", path: "/v1/auth/claude/sessions" },
+      { id: "j5", method: "GET", path: "/v1/usage" },
       {
         localBase: local.url,
-        allowAdmin: false,
         postEvents: rec.post,
         fetchImpl: (async () => {
           fetched = true;
@@ -162,7 +161,7 @@ describe("runJob", () => {
     const rec = recorder(() => "cancelled");
     const outcome = await runJob(
       { id: "j5b", method: "GET", path: "/nope" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post },
+      { localBase: local.url, postEvents: rec.post },
     );
     assert.equal(outcome, "cancelled");
   });
@@ -171,7 +170,7 @@ describe("runJob", () => {
     const rec = recorder();
     const outcome = await runJob(
       { id: "j6", method: "GET", path: "/health" },
-      { localBase: "http://127.0.0.1:1", allowAdmin: false, postEvents: rec.post },
+      { localBase: "http://127.0.0.1:1", postEvents: rec.post },
     );
     assert.equal(outcome, "failed");
     assert.deepEqual(rec.events.map((e) => e.type), ["error"]);
@@ -184,7 +183,7 @@ describe("runJob", () => {
     const rec = recorder(() => (++calls >= 2 ? "cancelled" : "ok"));
     const outcome = await runJob(
       { id: "j7", method: "GET", path: "/health/ready" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post, flushIntervalMs: 1 },
+      { localBase: local.url, postEvents: rec.post, flushIntervalMs: 1 },
     );
     assert.equal(outcome, "cancelled");
     await new Promise((r) => setTimeout(r, 30));
@@ -195,7 +194,7 @@ describe("runJob", () => {
     const rec = recorder(() => new Error("network"));
     const outcome = await runJob(
       { id: "j8", method: "GET", path: "/health/ready" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post, flushIntervalMs: 1 },
+      { localBase: local.url, postEvents: rec.post, flushIntervalMs: 1 },
     );
     assert.equal(outcome, "failed");
   });
@@ -208,7 +207,7 @@ describe("runJob", () => {
     });
     const outcome = await runJob(
       { id: "j9", method: "GET", path: "/health/ready" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post, signal: shutdown.signal, flushIntervalMs: 1 },
+      { localBase: local.url, postEvents: rec.post, signal: shutdown.signal, flushIntervalMs: 1 },
     );
     assert.equal(outcome, "cancelled");
     const last = rec.events.at(-1) as { type: string; message: string };
@@ -222,7 +221,7 @@ describe("runJob", () => {
     const rec = recorder();
     const outcome = await runJob(
       { id: "j10", method: "GET", path: "/health" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post, signal: shutdown.signal, log: () => undefined },
+      { localBase: local.url, postEvents: rec.post, signal: shutdown.signal, log: () => undefined },
     );
     assert.equal(outcome, "cancelled");
     assert.equal((rec.events[0] as { message: string }).message, "gateway shutting down");
@@ -232,7 +231,7 @@ describe("runJob", () => {
     const rec = recorder(() => "cancelled");
     const outcome = await runJob(
       { id: "j11", method: "GET", path: "/health" },
-      { localBase: "http://127.0.0.1:1", allowAdmin: false, postEvents: rec.post },
+      { localBase: "http://127.0.0.1:1", postEvents: rec.post },
     );
     assert.equal(outcome, "cancelled");
   });
@@ -251,7 +250,7 @@ describe("runJob", () => {
       )) as typeof fetch;
     const outcome = await runJob(
       { id: "j12", method: "GET", path: "/health" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post, fetchImpl },
+      { localBase: local.url, postEvents: rec.post, fetchImpl },
     );
     assert.equal(outcome, "failed");
     assert.equal(rec.events.at(-1)?.type, "error");
@@ -272,7 +271,7 @@ describe("runJob", () => {
       )) as typeof fetch;
     const outcome = await runJob(
       { id: "j13", method: "GET", path: "/health" },
-      { localBase: local.url, allowAdmin: false, postEvents: rec.post, fetchImpl },
+      { localBase: local.url, postEvents: rec.post, fetchImpl },
     );
     assert.equal(outcome, "cancelled");
   });
@@ -295,7 +294,7 @@ describe("runJob: silent jobs and shutdown drain", () => {
     const rec = recorder((batch) => (batch.length === 0 ? "cancelled" : "ok"));
     const outcome = await runJob(
       { id: "h1", method: "POST", path: "/v1/chat/completions", body_base64: "" },
-      { localBase: base, allowAdmin: false, postEvents: rec.post, fetchImpl: hangingFetch(seen), heartbeatIntervalMs: 5 },
+      { localBase: base, postEvents: rec.post, fetchImpl: hangingFetch(seen), heartbeatIntervalMs: 5 },
     );
     assert.equal(outcome, "cancelled");
     assert.equal(seen.aborted, true);
@@ -323,7 +322,7 @@ describe("runJob: silent jobs and shutdown drain", () => {
     });
     const outcome = await runJob(
       { id: "h2", method: "GET", path: "/health" },
-      { localBase: base, allowAdmin: false, postEvents: rec.post, fetchImpl, flushIntervalMs: 1, heartbeatIntervalMs: 5 },
+      { localBase: base, postEvents: rec.post, fetchImpl, flushIntervalMs: 1, heartbeatIntervalMs: 5 },
     );
     assert.equal(outcome, "cancelled");
     assert.equal(streamCancelled, true);
@@ -338,7 +337,7 @@ describe("runJob: silent jobs and shutdown drain", () => {
     const rec = recorder((batch) => (batch.length === 0 ? (beats++, new Error("network")) : "ok"));
     const outcome = await runJob(
       { id: "h3", method: "GET", path: "/health" },
-      { localBase: base, allowAdmin: false, postEvents: rec.post, fetchImpl, heartbeatIntervalMs: 5 },
+      { localBase: base, postEvents: rec.post, fetchImpl, heartbeatIntervalMs: 5 },
     );
     assert.equal(outcome, "completed");
     assert.ok(beats >= 1);
@@ -360,7 +359,7 @@ describe("runJob: silent jobs and shutdown drain", () => {
     const started = Date.now();
     const outcome = await runJob(
       { id: "d1", method: "GET", path: "/health/ready" },
-      { localBase: drainLocal.url, allowAdmin: false, postEvents: post, signal: shutdown.signal, flushIntervalMs: 1 },
+      { localBase: drainLocal.url, postEvents: post, signal: shutdown.signal, flushIntervalMs: 1 },
     );
     assert.equal(outcome, "cancelled");
     assert.ok(Date.now() - started < 1000);
@@ -385,7 +384,7 @@ describe("runJob: silent jobs and shutdown drain", () => {
     };
     const outcome = await runJob(
       { id: "d2", method: "GET", path: "/health" },
-      { localBase: drainLocal.url, allowAdmin: false, postEvents: post, signal: shutdown.signal, flushIntervalMs: 1 },
+      { localBase: drainLocal.url, postEvents: post, signal: shutdown.signal, flushIntervalMs: 1 },
     );
     assert.equal(outcome, "completed");
     // The interrupted batch is resent as-is (Collavre dedups by seq).
@@ -400,7 +399,7 @@ describe("runJob: silent jobs and shutdown drain", () => {
     assert.equal(
       await runJob(
         { id: "d3", method: "GET", path: "/health" },
-        { localBase: base, allowAdmin: false, postEvents: cancelled.post, signal: shutdown.signal },
+        { localBase: base, postEvents: cancelled.post, signal: shutdown.signal },
       ),
       "cancelled",
     );
@@ -413,7 +412,7 @@ describe("runJob: silent jobs and shutdown drain", () => {
     assert.equal(
       await runJob(
         { id: "d4", method: "GET", path: "/health" },
-        { localBase: base, allowAdmin: false, postEvents: failing, signal: shutdown.signal, drainSignal: drain.signal },
+        { localBase: base, postEvents: failing, signal: shutdown.signal, drainSignal: drain.signal },
       ),
       "failed",
     );

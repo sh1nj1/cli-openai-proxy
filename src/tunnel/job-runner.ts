@@ -40,7 +40,6 @@ export type JobOutcome = "completed" | "rejected" | "cancelled" | "failed";
 
 export interface JobRunnerOptions {
   localBase: string;
-  allowAdmin: boolean;
   postEvents: PostEvents;
   /** Aborted when the proxy shuts down. */
   signal?: AbortSignal;
@@ -299,7 +298,7 @@ export async function runJob(job: TunnelJob, options: JobRunnerOptions): Promise
 
   try {
     if (options.signal?.aborted) onShutdown();
-    const decision = checkJobTarget(method, job.path, options.allowAdmin);
+    const decision = checkJobTarget(method, job.path);
     if (!decision.allowed) {
       options.log?.(`[tunnel] rejected job ${job.id}: ${decision.reason}`);
       sink.push({ type: "head", status: 403, headers: { "content-type": "application/json" } });

@@ -1,4 +1,4 @@
-import { describe, it, before, after, beforeEach, afterEach } from "node:test";
+import { describe, it, before, after, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, readFile } from "fs/promises";
 import { tmpdir } from "os";
@@ -8,8 +8,8 @@ import { TunnelClient, TunnelConfigError, defaultSleep } from "./client.js";
 import type { TunnelConfig } from "./config.js";
 import { saveCredential } from "./credential-store.js";
 import type { TunnelEvent, TunnelJob } from "./job-runner.js";
-import { startTunnelFromEnv, captureTunnelSecrets } from "./index.js";
-import { resetCapturedProxySecrets } from "../config.js";
+import { prepareTunnelFromEnv, captureTunnelSecrets } from "./index.js";
+import { resetCapturedProxySecrets, takeProxySecret } from "../config.js";
 import { decodeChunks, listen, localApp, readBody } from "./test-helpers.js";
 
 /** In-memory Collavre implementing the /gateway_tunnel contract. */
@@ -24,6 +24,9 @@ class FakeCollavre {
   eventStatus: (jobId: string, attempt: number) => number = () => 200;
   eventAttempts = new Map<string, number>();
   validCredentials = new Set(["cred-1", "env-token", "stored"]);
+  configFetches: Array<string | undefined> = [];
+  configStatus: number[] = [];
+  configBody: unknown = { admin_key: "adm", completion_key: "cmp", identity_secret: null, workspace_mode: "shared", provisioning: true };
   private waiters: Array<() => void> = [];
 
   enqueue(job: TunnelJob): void {
@@ -47,6 +50,13 @@ class FakeCollavre {
       this.registrations.push(JSON.parse(body.toString()));
       res.writeHead(this.registerStatus, { "content-type": "application/json" });
       res.end(JSON.stringify(this.registerBody));
+      return;
+    }
+    if (url.pathname === "/gateway_tunnel/config") {
+      this.configFetches.push(auth);
+      const status = this.configStatus.shift() ?? (auth && this.validCredentials.has(auth) ? 200 : 401);
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(status === 200 ? JSON.stringify(this.configBody) : "{}");
       return;
     }
     if (url.pathname === "/gateway_tunnel/jobs") {
@@ -119,10 +129,14 @@ describe("TunnelClient", () => {
       credentialFile: path.join(dir, "cred.json"),
       name: "office-1",
       maxConcurrency: 2,
-      allowAdmin: true,
       pollWaitSeconds: 1,
       ...overrides,
     };
+  }
+
+  /** Config whose credential file already holds the valid "env-token". */
+  function tokenConfig(overrides: Partial<TunnelConfig> = {}): TunnelConfig {
+    return config({ credentialFile: path.join(dir, "token.json"), ...overrides });
   }
 
   function client(cfg: TunnelConfig, extra: Record<string, unknown> = {}): TunnelClient {
@@ -141,6 +155,7 @@ describe("TunnelClient", () => {
     collavre = new FakeCollavre();
     remote = await listen(collavre.handler);
     dir = await mkdtemp(path.join(tmpdir(), "tunnel-client-"));
+    await saveCredential(path.join(dir, "token.json"), { collavreUrl: remote.url, credential: "env-token" });
     clients = [];
   });
   afterEach(async () => {
@@ -164,15 +179,6 @@ describe("TunnelClient", () => {
     assert.match(collavre.polls[0].query, /capacity=2&wait=1/);
     assert.equal(c.state, "connected");
     assert.ok(c.lastPollAt);
-  });
-
-  it("prefers an operator-supplied gateway token over stored state", async () => {
-    await saveCredential(path.join(dir, "cred.json"), { collavreUrl: remote.url, credential: "stored" });
-    const c = client(config({ gatewayToken: "env-token", registrationToken: "reg" }));
-    await c.start();
-    await collavre.waitFor(() => collavre.polls.length > 0);
-    assert.equal(collavre.polls[0].auth, "env-token");
-    assert.equal(collavre.registrations.length, 0);
   });
 
   it("reuses a stored credential without registering again", async () => {
@@ -223,30 +229,21 @@ describe("TunnelClient", () => {
     await assert.rejects(c.start(), /stopped during registration/);
   });
 
-  it("stops and clears a stored credential Collavre revoked", async () => {
-    await saveCredential(path.join(dir, "cred.json"), { collavreUrl: remote.url, credential: "revoked" });
+  it("stops and clears the stored credential when a poll reveals revocation", async () => {
+    collavre.pollStatus = 401;
     const warnings: string[] = [];
-    const c = client(config(), { warn: (m: string) => warnings.push(m) });
+    const c = client(tokenConfig(), { warn: (m: string) => warnings.push(m) });
     await c.start();
     await c.done;
     assert.equal(c.state, "revoked");
     assert.match(warnings.join("\n"), /rejected the gateway credential/);
-    await assert.rejects(readFile(path.join(dir, "cred.json")), /ENOENT/);
-  });
-
-  it("keeps an env-supplied credential file untouched on revocation", async () => {
-    await saveCredential(path.join(dir, "cred.json"), { collavreUrl: "https://other", credential: "x" });
-    const c = client(config({ gatewayToken: "bogus" }));
-    await c.start();
-    await c.done;
-    assert.equal(c.state, "revoked");
-    await readFile(path.join(dir, "cred.json"));
+    await assert.rejects(readFile(path.join(dir, "token.json")), /ENOENT/);
   });
 
   it("backs off on server errors with jitter and recovers", async () => {
     collavre.pollStatus = 502;
     const delays: number[] = [];
-    const c = client(config({ gatewayToken: "env-token" }), {
+    const c = client(tokenConfig(), {
       random: () => 0.5,
       sleep: async (ms: number) => {
         delays.push(ms);
@@ -258,10 +255,14 @@ describe("TunnelClient", () => {
     assert.deepEqual(delays, [750, 1500, 3000, 6000, 12000, 22500]);
   });
 
-  it("backs off when Collavre is unreachable", async () => {
+  it("backs off when polls cannot reach Collavre", async () => {
     let c!: TunnelClient;
     let sleeps = 0;
-    c = client(config({ gatewayToken: "t", collavreUrl: "http://127.0.0.1:1" }), {
+    c = client(tokenConfig(), {
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).includes("/gateway_tunnel/jobs?")) throw new Error("ECONNREFUSED");
+        return fetch(input, init);
+      }) as typeof fetch,
       sleep: async () => {
         if (++sleeps === 2) void c.stop();
       },
@@ -271,9 +272,87 @@ describe("TunnelClient", () => {
     assert.equal(c.state, "stopped");
   });
 
+  describe("gateway settings", () => {
+    it("fetches the settings with the credential, once, before polling", async () => {
+      const c = client(tokenConfig());
+      assert.deepEqual(await c.prepare(), {
+        adminKey: "adm",
+        completionKey: "cmp",
+        identitySecret: null,
+        workspaceMode: "shared",
+        provisioning: true,
+      });
+      await c.start();
+      await collavre.waitFor(() => collavre.polls.length > 0);
+      assert.deepEqual(collavre.configFetches, ["env-token"]);
+    });
+
+    it("returns null with a warning when Collavre predates the endpoint", async () => {
+      collavre.configStatus = [404];
+      const warnings: string[] = [];
+      const c = client(tokenConfig(), { warn: (m: string) => warnings.push(m) });
+      assert.equal(await c.prepare(), null);
+      assert.match(warnings.join("\n"), /configure API_KEYS/);
+    });
+
+    it("retries server errors and network failures until Collavre answers", async () => {
+      collavre.configStatus = [503];
+      let thrown = false;
+      const c = client(tokenConfig(), {
+        fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+          if (String(input).endsWith("/gateway_tunnel/config") && !thrown) {
+            thrown = true;
+            throw new Error("ECONNRESET");
+          }
+          return fetch(input, init);
+        }) as typeof fetch,
+      });
+      assert.equal((await c.prepare())?.adminKey, "adm");
+      assert.equal(collavre.configFetches.length, 2);
+    });
+
+    it("stops retrying when shut down", async () => {
+      let c!: TunnelClient;
+      let sleeps = 0;
+      c = client(tokenConfig({ collavreUrl: "http://127.0.0.1:1" }), {
+        sleep: async () => {
+          if (++sleeps === 2) void c.stop();
+        },
+      });
+      await saveCredential(path.join(dir, "token.json"), { collavreUrl: "http://127.0.0.1:1", credential: "t" });
+      await assert.rejects(c.start(), /stopped while fetching gateway settings/);
+    });
+
+    it("rejects a body without an admin key", async () => {
+      collavre.configBody = { completion_key: "cmp" };
+      await assert.rejects(client(tokenConfig()).prepare(), TunnelConfigError);
+    });
+
+    it("clears a revoked stored credential and fails without a registration token", async () => {
+      collavre.validCredentials.delete("env-token");
+      await assert.rejects(client(tokenConfig()).prepare(), /set a new COLLAVRE_REGISTRATION_TOKEN/);
+      await assert.rejects(readFile(path.join(dir, "token.json")), /ENOENT/);
+    });
+
+    it("re-registers with a fresh token when the stored credential was revoked", async () => {
+      collavre.validCredentials.delete("env-token");
+      const c = client(tokenConfig({ registrationToken: "fresh" }));
+      assert.equal((await c.prepare())?.adminKey, "adm");
+      assert.equal(collavre.registrations.length, 1);
+      assert.deepEqual(collavre.configFetches, ["env-token", "cred-1"]);
+    });
+
+    it("does not register twice when the new credential is rejected too", async () => {
+      collavre.validCredentials.clear();
+      const c = client(config({ registrationToken: "r" }));
+      await assert.rejects(c.prepare(), /set a new COLLAVRE_REGISTRATION_TOKEN/);
+      assert.equal(collavre.registrations.length, 1);
+    });
+  });
+
   it("ignores malformed jobs and bodies", async () => {
     const warnings: string[] = [];
-    const c = client(config({ gatewayToken: "env-token" }), { warn: (m: string) => warnings.push(m) });
+    const c = client(tokenConfig(), { warn: (m: string) => warnings.push(m) });
     collavre.enqueue({ id: "../bad", method: "GET", path: "/health" });
     await c.start();
     await collavre.waitFor(() => warnings.some((w) => /malformed/.test(w)));
@@ -281,7 +360,7 @@ describe("TunnelClient", () => {
 
   it("treats a non-array jobs body as no jobs", async () => {
     let served = false;
-    const c = client(config({ gatewayToken: "env-token" }), {
+    const c = client(tokenConfig(), {
       fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
         if (String(input).includes("/gateway_tunnel/jobs?") && !served) {
           served = true;
@@ -296,7 +375,7 @@ describe("TunnelClient", () => {
   });
 
   it("caps concurrency and never runs a redelivered job twice", async () => {
-    const c = client(config({ gatewayToken: "env-token", maxConcurrency: 1 }));
+    const c = client(tokenConfig({ maxConcurrency: 1 }));
     collavre.enqueue({ id: "slow", method: "GET", path: "/health/ready" });
     await c.start();
     await collavre.waitFor(() => c.activeJobs === 1);
@@ -310,7 +389,7 @@ describe("TunnelClient", () => {
   });
 
   it("skips a job id that is already running", async () => {
-    const c = client(config({ gatewayToken: "env-token", maxConcurrency: 3 }));
+    const c = client(tokenConfig({ maxConcurrency: 3 }));
     collavre.enqueue({ id: "dup", method: "GET", path: "/health/ready" });
     collavre.enqueue({ id: "dup", method: "GET", path: "/health/ready" });
     await c.start();
@@ -321,7 +400,7 @@ describe("TunnelClient", () => {
 
   it("retries a failed event upload; gives up after the limit", async () => {
     collavre.eventStatus = (id, attempt) => (id === "ok" ? (attempt < 3 ? 503 : 200) : 500);
-    const c = client(config({ gatewayToken: "env-token" }), { maxUploadAttempts: 3 });
+    const c = client(tokenConfig(), { maxUploadAttempts: 3 });
     collavre.enqueue({ id: "ok", method: "GET", path: "/health" });
     collavre.enqueue({ id: "dead", method: "GET", path: "/health" });
     await c.start();
@@ -332,7 +411,7 @@ describe("TunnelClient", () => {
 
   it("does not retry a permanent client error on upload", async () => {
     collavre.eventStatus = () => 400;
-    const c = client(config({ gatewayToken: "env-token" }), { maxUploadAttempts: 3 });
+    const c = client(tokenConfig(), { maxUploadAttempts: 3 });
     collavre.enqueue({ id: "x", method: "GET", path: "/health" });
     await c.start();
     await collavre.waitFor(() => collavre.eventAttempts.get("x") === 1 && c.activeJobs === 0);
@@ -342,7 +421,7 @@ describe("TunnelClient", () => {
 
   it("retries network errors on upload up to the limit", async () => {
     let calls = 0;
-    const c2 = client(config({ gatewayToken: "env-token" }), {
+    const c2 = client(tokenConfig(), {
       maxUploadAttempts: 2,
       fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
         if (String(input).endsWith("/events")) {
@@ -359,7 +438,7 @@ describe("TunnelClient", () => {
 
   it("stops everything when an upload reveals a revoked credential", async () => {
     collavre.eventStatus = () => 401;
-    const c = client(config({ gatewayToken: "env-token" }));
+    const c = client(tokenConfig());
     collavre.enqueue({ id: "z", method: "GET", path: "/health" });
     await c.start();
     await c.done;
@@ -368,7 +447,7 @@ describe("TunnelClient", () => {
 
   it("cancels a job that has produced no output yet when Collavre answers a heartbeat with 410", async () => {
     let localAborted = false;
-    const c = client(config({ gatewayToken: "env-token" }), {
+    const c = client(tokenConfig(), {
       heartbeatIntervalMs: 5,
       // The local CLI run has not sent response headers yet.
       localFetchImpl: ((_input: string | URL | Request, init?: RequestInit) =>
@@ -389,7 +468,7 @@ describe("TunnelClient", () => {
   it("stop() delivers the terminal error even while an earlier upload is in retry backoff", async () => {
     // The head upload fails once; the retry wait (1s) outlasts the grace period.
     collavre.eventStatus = (id, attempt) => (id === "retry" && attempt === 1 ? 503 : 200);
-    const c = client(config({ gatewayToken: "env-token" }), { sleep: defaultSleep });
+    const c = client(tokenConfig(), { sleep: defaultSleep });
     collavre.enqueue({ id: "retry", method: "GET", path: "/health/ready" });
     await c.start();
     await collavre.waitFor(() => collavre.eventAttempts.get("retry") === 1);
@@ -404,7 +483,7 @@ describe("TunnelClient", () => {
 
   it("stop() aborts a final upload that outlasts the grace period", async () => {
     let uploadAborted = false;
-    const c = client(config({ gatewayToken: "env-token" }), {
+    const c = client(tokenConfig(), {
       fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
         if (String(input).endsWith("/events")) {
           return new Promise<Response>((_resolve, reject) =>
@@ -426,7 +505,7 @@ describe("TunnelClient", () => {
 
   it("stop() is bounded even if a job never reports back", async () => {
     let release!: () => void;
-    const c = client(config({ gatewayToken: "env-token" }), {
+    const c = client(tokenConfig(), {
       fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
         if (String(input).endsWith("/events")) {
           await new Promise<void>((r) => (release = r));
@@ -446,38 +525,98 @@ describe("TunnelClient", () => {
   });
 });
 
-describe("startTunnelFromEnv / captureTunnelSecrets", () => {
-  it("returns null when COLLAVRE_URL is unset", async () => {
-    assert.equal(await startTunnelFromEnv({ env: {}, secrets: {}, host: "0.0.0.0", port: 1 }), null);
+describe("prepareTunnelFromEnv / captureTunnelSecrets", () => {
+  afterEach(() => {
+    resetCapturedProxySecrets();
   });
 
-  it("starts a client against the local bind address", async () => {
+  it("returns null when COLLAVRE_URL is unset", async () => {
+    assert.equal(await prepareTunnelFromEnv({ env: {}, secrets: {}, host: "0.0.0.0", port: 1, perUserWorkers: false }), null);
+  });
+
+  it("registers, installs the handed-out keys and starts against the local bind address", async () => {
+    resetCapturedProxySecrets();
     const collavre = new FakeCollavre();
     const remote = await listen(collavre.handler);
+    const dir = await mkdtemp(path.join(tmpdir(), "tunnel-env-"));
+    const env: NodeJS.ProcessEnv = { COLLAVRE_URL: remote.url, TUNNEL_CREDENTIAL_FILE: path.join(dir, "cred.json") };
     try {
-      const c = await startTunnelFromEnv({
-        env: { COLLAVRE_URL: remote.url, TUNNEL_POLL_WAIT_SECONDS: "1" },
-        secrets: { gatewayToken: "env-token" },
+      const c = await prepareTunnelFromEnv({
+        env,
+        secrets: { registrationToken: "reg" },
         host: "0.0.0.0",
         port: 1,
+        perUserWorkers: false,
         deps: quiet,
       });
       assert.ok(c);
+      assert.equal(takeProxySecret("AUTH_ADMIN_KEYS"), "adm");
+      assert.equal(takeProxySecret("API_KEYS"), "cmp");
+      assert.equal(env.PROVISION_SYNC, "1");
+      await c.start();
       await collavre.waitFor(() => collavre.polls.length > 0);
       await c.stop();
     } finally {
       await remote.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("removes tunnel secrets from the environment", () => {
+  it("reports settings warnings on stderr by default", async () => {
     resetCapturedProxySecrets();
-    process.env.COLLAVRE_GATEWAY_TOKEN = "g";
+    const collavre = new FakeCollavre();
+    collavre.configBody = { admin_key: "adm", workspace_mode: "per_user" };
+    const remote = await listen(collavre.handler);
+    const dir = await mkdtemp(path.join(tmpdir(), "tunnel-env-"));
+    const stderr = mock.method(console, "error", () => undefined);
+    try {
+      await prepareTunnelFromEnv({
+        env: { COLLAVRE_URL: remote.url, TUNNEL_CREDENTIAL_FILE: path.join(dir, "cred.json") },
+        secrets: { registrationToken: "reg" },
+        host: "127.0.0.1",
+        port: 1,
+        perUserWorkers: false,
+        deps: { log: () => undefined },
+      });
+      assert.match(String(stderr.mock.calls.at(-1)?.arguments[0]), /USER_WORKER_MODE is off/);
+    } finally {
+      stderr.mock.restore();
+      await remote.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("installs nothing when Collavre hands out no settings", async () => {
+    resetCapturedProxySecrets();
+    const collavre = new FakeCollavre();
+    collavre.configStatus = [404];
+    const remote = await listen(collavre.handler);
+    const dir = await mkdtemp(path.join(tmpdir(), "tunnel-env-"));
+    const env: NodeJS.ProcessEnv = { COLLAVRE_URL: remote.url, TUNNEL_CREDENTIAL_FILE: path.join(dir, "cred.json") };
+    try {
+      const c = await prepareTunnelFromEnv({
+        env,
+        secrets: { registrationToken: "reg" },
+        host: "127.0.0.1",
+        port: 1,
+        perUserWorkers: false,
+        deps: quiet,
+      });
+      assert.ok(c);
+      assert.equal(takeProxySecret("AUTH_ADMIN_KEYS"), undefined);
+      assert.equal(env.PROVISION_SYNC, undefined);
+    } finally {
+      await remote.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("removes the registration token and the retired gateway token from the environment", () => {
     process.env.COLLAVRE_REGISTRATION_TOKEN = "r";
-    assert.deepEqual(captureTunnelSecrets(), { gatewayToken: "g", registrationToken: "r" });
-    assert.equal(process.env.COLLAVRE_GATEWAY_TOKEN, undefined);
+    process.env.COLLAVRE_GATEWAY_TOKEN = "legacy";
+    assert.deepEqual(captureTunnelSecrets(), { registrationToken: "r" });
     assert.equal(process.env.COLLAVRE_REGISTRATION_TOKEN, undefined);
-    resetCapturedProxySecrets();
+    assert.equal(process.env.COLLAVRE_GATEWAY_TOKEN, undefined);
   });
 });
 

@@ -48,7 +48,8 @@ src/
 ├── tunnel/               # Reverse tunnel: proxy dials Collavre (docs/reverse-tunnel.md)
 │   ├── client.ts               # register, long-poll loop, backoff, concurrency, event upload
 │   ├── job-runner.ts           # replays a relayed request on loopback, streams ordered events
-│   ├── path-policy.ts          # default-deny route allowlist (admin routes switchable)
+│   ├── path-policy.ts          # default-deny route allowlist
+│   ├── gateway-settings.ts     # keys Collavre hands out → API_KEYS / AUTH_ADMIN_KEYS / HMAC secret
 │   ├── credential-store.ts     # 0600 credential file bound to one Collavre URL
 │   └── config.ts               # COLLAVRE_URL / TUNNEL_* parsing, https enforcement
 ├── usage/
