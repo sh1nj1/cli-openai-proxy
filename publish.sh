@@ -95,20 +95,35 @@ suggest_release_type() {
 }
 
 # Undo a failed bump, but only when the repository is still exactly what this
-# script produced: HEAD at the base or our bump commit, and nothing but the two
-# version files modified. Anything else (a concurrent edit or commit) is left in
-# place for the operator instead of being discarded by reset --hard.
+# script produced. Before the bump commit exists, HEAD must be the base and the
+# only changes must be the two version files with the exact contents npm version
+# wrote. Once the bump commit exists, HEAD must be that commit and the checkout
+# must be clean. Anything else (a concurrent edit or commit, including edits to
+# the version files) is left in place instead of being discarded by reset --hard.
+version_files_checksum() {
+  cksum package.json package-lock.json 2>/dev/null || true
+}
+
 rollback_bump() {
-  local head others
+  local head status unexpected version_changes
   head=$(git rev-parse HEAD)
-  if [ "$head" != "$BASE_COMMIT" ] && { [ -z "$BUMP_COMMIT" ] || [ "$head" != "$BUMP_COMMIT" ]; }; then
+  status=$(git status --porcelain --untracked-files=all)
+  if [ -n "$BUMP_COMMIT" ] && [ "$head" = "$BUMP_COMMIT" ]; then
+    unexpected=$status
+  elif [ "$head" = "$BASE_COMMIT" ] && [ -z "$BUMP_COMMIT" ]; then
+    unexpected=$(grep -Ev '^.. (package\.json|package-lock\.json)$' <<<"$status" || true)
+    version_changes=$(grep -E '^.. (package\.json|package-lock\.json)$' <<<"$status" || true)
+    if [ -n "$version_changes" ] &&
+      { [ -z "$BUMPED_CHECKSUM" ] || [ "$(version_files_checksum)" != "$BUMPED_CHECKSUM" ]; }; then
+      unexpected=$(printf '%s\n%s' "$unexpected" "$version_changes" | sed '/^$/d')
+    fi
+  else
     echo -e "${RED}HEAD moved to ${head} during the bump; not rolling back. Restore main manually.${NC}" >&2
     return 0
   fi
-  others=$(git status --porcelain --untracked-files=all | grep -Ev '^.. (package\.json|package-lock\.json)$' || true)
-  if [ -n "$others" ]; then
-    echo -e "${RED}Other files changed during the bump; not rolling back so they are kept:${NC}" >&2
-    echo "$others" >&2
+  if [ -n "$unexpected" ]; then
+    echo -e "${RED}Changes this script did not make were found; not rolling back so they are kept:${NC}" >&2
+    echo "$unexpected" >&2
     return 0
   fi
   git reset --quiet --hard "$BASE_COMMIT"
@@ -165,6 +180,7 @@ BRANCH=$(git branch --show-current)
 CURRENT_COMMIT=$(git rev-parse HEAD)
 BASE_COMMIT=$CURRENT_COMMIT
 BUMP_COMMIT=""
+BUMPED_CHECKSUM=""
 RELEASE_VERSION=$PACKAGE_VERSION
 NEEDS_BUMP=false
 TAG_COMMIT=""
@@ -316,6 +332,7 @@ if [ "$NEEDS_BUMP" = true ]; then
     rollback_bump
     fail "npm version ${RELEASE_VERSION} failed."
   }
+  BUMPED_CHECKSUM=$(version_files_checksum)
   BUMPED_FILES=$(git diff --name-only | LC_ALL=C sort | tr '\n' ' ')
   [ "$BUMPED_FILES" = "package-lock.json package.json " ] || {
     rollback_bump

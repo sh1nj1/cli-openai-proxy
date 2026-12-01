@@ -51,6 +51,9 @@ case "${1:-} ${2:-}" in
     elif [ -f "$STATE_DIR/dirty-now" ]; then
       printf ' M src/app.ts\n'
     fi
+    if [ -f "$STATE_DIR/bumped" ] || [ -f "$STATE_DIR/version-dirty" ]; then
+      printf ' M package-lock.json\n M package.json\n'
+    fi
     ;;
   "cat-file -e") [ ! -f "$STATE_DIR/missing-published-commit" ] ;;
   "merge-base --is-ancestor") [ ! -f "$STATE_DIR/not-ancestor" ] ;;
@@ -81,17 +84,25 @@ case "${1:-} ${2:-}" in
     if [ -f "$STATE_DIR/bumped" ]; then printf 'package.json\npackage-lock.json\n'; fi
     ;;
   "commit --quiet")
+    if [ -f "$STATE_DIR/fail-commit" ]; then
+      # Simulate someone editing a version file while the commit runs.
+      if [ -f "$STATE_DIR/edit-version-during-commit" ]; then
+        printf '%s\n' '{"name":"cli-openai-proxy","version":"0.2.0","private":true}' >package.json
+      fi
+      exit 1
+    fi
     /bin/rm -f "$STATE_DIR/bumped"
     printf '%s\n' 3333333333333333333333333333333333333333 >"$STATE_DIR/head"
     ;;
   "reset --quiet")
-    /bin/rm -f "$STATE_DIR/head" "$STATE_DIR/bumped"
+    /bin/rm -f "$STATE_DIR/head" "$STATE_DIR/bumped" "$STATE_DIR/version-dirty"
     : >"$STATE_DIR/rolled-back"
     ;;
   "push origin")
     if [ "${3:-}" = "HEAD:main" ]; then
       # Simulate another process touching the checkout while the push runs.
       [ ! -f "$STATE_DIR/edit-during-push" ] || : >"$STATE_DIR/dirty-now"
+      [ ! -f "$STATE_DIR/edit-version-during-push" ] || : >"$STATE_DIR/version-dirty"
       if [ -f "$STATE_DIR/commit-during-push" ]; then
         printf '%s\n' 4444444444444444444444444444444444444444 >"$STATE_DIR/head"
       fi
@@ -637,6 +648,35 @@ run_publish "publish cli-openai-proxy@0.2.0" minor
 assert_failure
 grep -Fq "HEAD moved to 4444444444444444444444444444444444444444" <<<"$OUTPUT"
 assert_not_called "git reset"
+assert_not_called "npm publish"
+
+# Edits to the version files themselves are concurrent work too.
+released_elsewhere
+: >"$STATE_DIR/fail-main-push"
+: >"$STATE_DIR/edit-version-during-push"
+run_publish "publish cli-openai-proxy@0.2.0" minor
+assert_failure
+grep -Fq "not rolling back so they are kept" <<<"$OUTPUT"
+grep -Fq "package.json" <<<"$OUTPUT"
+assert_not_called "git reset"
+assert_not_called "npm publish"
+
+released_elsewhere
+: >"$STATE_DIR/fail-commit"
+: >"$STATE_DIR/edit-version-during-commit"
+run_publish "publish cli-openai-proxy@0.2.0" minor
+assert_failure
+grep -Fq "not rolling back so they are kept" <<<"$OUTPUT"
+assert_not_called "git reset"
+assert_not_called "npm publish"
+
+# A failed commit with only npm version's own edits is still rolled back.
+released_elsewhere
+: >"$STATE_DIR/fail-commit"
+run_publish "publish cli-openai-proxy@0.2.0" minor
+assert_failure
+grep -Fq "Could not commit the version bump" <<<"$OUTPUT"
+[ -f "$STATE_DIR/rolled-back" ]
 assert_not_called "npm publish"
 
 echo "publish flow tests passed"

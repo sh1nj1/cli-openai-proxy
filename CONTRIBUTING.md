@@ -78,7 +78,8 @@ versions in feature PRs.
   the script first finalizes that release on the published commit (typed
   `finalize ...` confirmation) and exits; rerun it to release newer commits.
 - A failed bump is rolled back only when the checkout still holds nothing but
-  the script's own bump; concurrent commits or edits are left in place.
+  the script's own bump; concurrent commits or edits (including edits to
+  `package.json` or `package-lock.json`) are left in place.
 
 ## Reporting Issues
 
