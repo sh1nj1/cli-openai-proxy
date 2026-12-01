@@ -47,6 +47,10 @@ export const PROXY_ONLY_SECRET_VARS = [
   "USER_API_KEYS",
   "USER_IDENTITY_HMAC_SECRET",
   "PROVISION_MANIFEST_URL",
+  // Reverse-tunnel credentials: whoever holds one can poll this gateway's jobs
+  // (other users' prompts) from Collavre, so no CLI child may inherit them.
+  "COLLAVRE_GATEWAY_TOKEN",
+  "COLLAVRE_REGISTRATION_TOKEN",
 ] as const;
 
 /** What each secret was at boot, so a re-init survives its own removal from the env. */
