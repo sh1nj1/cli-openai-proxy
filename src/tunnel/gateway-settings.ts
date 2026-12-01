@@ -1,4 +1,9 @@
-import { addProxySecretKeys, setProxySecret, takeProxySecret } from "../config.js";
+import {
+  addProxySecretKeys,
+  setProxySecret,
+  takeProxySecret,
+  TRUST_COMPLETION_CALLERS_VAR,
+} from "../config.js";
 
 /**
  * Settings Collavre hands the proxy over the authenticated tunnel
@@ -37,12 +42,15 @@ export function parseGatewaySettings(body: unknown): GatewaySettings | null {
  * Installs the settings as proxy-only secrets. Must run before the gateway
  * security init reads them. Keys are added to any the operator configured so
  * other callers keep working; the identity secret must equal Collavre's, so it
- * replaces a stale env value. An explicit PROVISION_SYNC still wins.
+ * replaces a stale env value. An explicit PROVISION_SYNC or
+ * AUTH_TRUST_COMPLETION_CALLERS still wins.
  */
 export function applyGatewaySettings(
   settings: GatewaySettings,
   options: { env: NodeJS.ProcessEnv; perUserWorkers: boolean; warn: (message: string) => void },
 ): void {
+  // Read before Collavre's key is merged in: it decides who else can call.
+  const otherCallers = hasOtherCompletionCallers(settings.completionKey);
   addProxySecretKeys("AUTH_ADMIN_KEYS", [settings.adminKey]);
   if (settings.completionKey) addProxySecretKeys("API_KEYS", [settings.completionKey]);
 
@@ -58,4 +66,25 @@ export function applyGatewaySettings(
   }
 
   if (settings.provisioning && options.env.PROVISION_SYNC === undefined) options.env.PROVISION_SYNC = "1";
+
+  // Collavre both provisions credentials (admin key) and writes every prompt
+  // (completion key), so "completion callers are as trusted as the admin" holds
+  // by construction. It stops holding once anyone else can reach completions.
+  if (options.env[TRUST_COMPLETION_CALLERS_VAR] === undefined) {
+    if (settings.completionKey && !otherCallers) {
+      options.env[TRUST_COMPLETION_CALLERS_VAR] = "1";
+    } else {
+      options.warn(
+        `[tunnel] completion callers other than Collavre can reach this proxy; Claude login stays ` +
+          `refused until ${TRUST_COMPLETION_CALLERS_VAR}=1 is set explicitly`,
+      );
+    }
+  }
+}
+
+/** True when completions are open or accept a key that is not Collavre's. */
+function hasOtherCompletionCallers(collavreKey: string | null): boolean {
+  if (!collavreKey) return true;
+  const keys = (takeProxySecret("API_KEYS") ?? "").split(",").map((key) => key.trim()).filter(Boolean);
+  return keys.some((key) => key !== collavreKey) || Boolean(takeProxySecret("USER_API_KEYS")?.trim());
 }

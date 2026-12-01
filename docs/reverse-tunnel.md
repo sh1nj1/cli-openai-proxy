@@ -62,6 +62,14 @@ from Collavre and installs them:
 | completion key | added to `API_KEYS` |
 | identity secret | `USER_IDENTITY_HMAC_SECRET`, with `USER_WORKER_MODE` only |
 | provisioning | `PROVISION_SYNC=1` unless `PROVISION_SYNC` is set explicitly |
+| completion key, when it is the only caller | `AUTH_TRUST_COMPLETION_CALLERS=1` unless set explicitly |
+
+Collavre holds both the admin key that logs a CLI in and the completion key that
+writes every prompt, so trusting completion callers with the provisioned Claude
+credential trusts nobody new. If completions are open (no completion key) or
+accept other keys (`API_KEYS` entries of your own, `USER_API_KEYS`), that no
+longer holds: the proxy leaves the variable unset and logs a warning, and Claude
+login answers `caller_trust_not_declared` until you set it yourself.
 
 Keys you set yourself are kept alongside, so other callers keep working. A key
 changed in Collavre takes effect at the proxy's next restart. Per-user worker

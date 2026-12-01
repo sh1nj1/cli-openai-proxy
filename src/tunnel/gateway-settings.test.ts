@@ -48,7 +48,7 @@ describe("parseGatewaySettings", () => {
 });
 
 describe("applyGatewaySettings", () => {
-  const keys = ["API_KEYS", "AUTH_ADMIN_KEYS", "USER_IDENTITY_HMAC_SECRET"];
+  const keys = ["API_KEYS", "AUTH_ADMIN_KEYS", "USER_API_KEYS", "USER_IDENTITY_HMAC_SECRET"];
   const saved: Record<string, string | undefined> = {};
   beforeEach(() => {
     for (const key of keys) {
@@ -75,11 +75,37 @@ describe("applyGatewaySettings", () => {
     process.env.API_KEYS = "other, cmp";
     process.env.AUTH_ADMIN_KEYS = "ops";
     const env: NodeJS.ProcessEnv = {};
-    assert.deepEqual(apply(settings(), env), []);
+    assert.match(apply(settings(), env).join("\n"), /AUTH_TRUST_COMPLETION_CALLERS=1/);
     assert.equal(takeProxySecret("API_KEYS"), "other,cmp");
     assert.equal(takeProxySecret("AUTH_ADMIN_KEYS"), "ops,adm");
     assert.equal(process.env.API_KEYS, undefined);
     assert.equal(env.PROVISION_SYNC, "1");
+    assert.equal(env.AUTH_TRUST_COMPLETION_CALLERS, undefined);
+  });
+
+  it("trusts completion callers when Collavre is the only one", () => {
+    process.env.API_KEYS = "cmp";
+    const env: NodeJS.ProcessEnv = {};
+    assert.deepEqual(apply(settings(), env), []);
+    assert.equal(env.AUTH_TRUST_COMPLETION_CALLERS, "1");
+  });
+
+  it("keeps an explicit AUTH_TRUST_COMPLETION_CALLERS", () => {
+    const env: NodeJS.ProcessEnv = { AUTH_TRUST_COMPLETION_CALLERS: "0" };
+    assert.deepEqual(apply(settings(), env), []);
+    assert.equal(env.AUTH_TRUST_COMPLETION_CALLERS, "0");
+  });
+
+  it("withholds trust when completions are open or per-user keys exist", () => {
+    const open: NodeJS.ProcessEnv = {};
+    assert.match(apply(settings({ completionKey: null }), open).join("\n"), /Claude login stays refused/);
+    assert.equal(open.AUTH_TRUST_COMPLETION_CALLERS, undefined);
+
+    resetCapturedProxySecrets();
+    process.env.USER_API_KEYS = "[]";
+    const perUser: NodeJS.ProcessEnv = {};
+    apply(settings(), perUser);
+    assert.equal(perUser.AUTH_TRUST_COMPLETION_CALLERS, undefined);
   });
 
   it("keeps an explicit PROVISION_SYNC and skips a missing completion key", () => {

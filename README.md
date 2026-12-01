@@ -187,8 +187,8 @@ cli-openai-proxy
 
 Those two variables are the whole setup: on start the proxy fetches its
 completion key, admin key and identity secret from Collavre and turns on skill
-provisioning, so `API_KEYS`, `AUTH_ADMIN_KEYS` and `PROVISION_SYNC` need not be
-set. The proxy long-polls Collavre over HTTPS for requests and uploads the
+provisioning, so `API_KEYS`, `AUTH_ADMIN_KEYS`, `PROVISION_SYNC` and
+`AUTH_TRUST_COMPLETION_CALLERS` need not be set. The proxy long-polls Collavre over HTTPS for requests and uploads the
 results; no inbound port is opened. See [docs/reverse-tunnel.md](docs/reverse-tunnel.md)
 for the security trade-offs, settings and wire protocol.
 
