@@ -6,7 +6,7 @@ umask 077
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 
-MIN_NODE_VERSION="22.13.0"
+MIN_NODE_VERSION="24.11.0"
 READINESS_TIMEOUT="${INSTALL_READINESS_TIMEOUT:-30}"
 ROTATE_KEYS="${INSTALL_ROTATE_KEYS:-0}"
 USE_PREBUILT="${INSTALL_USE_PREBUILT:-0}"

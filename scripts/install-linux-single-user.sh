@@ -6,7 +6,7 @@ umask 077
 SERVICE_NAME="${SERVICE_NAME:-com.cli-openai-proxy}"
 PORT="${INSTALL_PORT:-3456}"
 HOST="${INSTALL_HOST:-127.0.0.1}"
-MIN_NODE_VERSION="22.13.0"
+MIN_NODE_VERSION="24.11.0"
 READINESS_TIMEOUT="${INSTALL_READINESS_TIMEOUT:-30}"
 # `-` (not `:-`): an explicit INSTALL_CLIS="" opts out of CLI installation.
 INSTALL_CLIS="${INSTALL_CLIS-@anthropic-ai/claude-code @openai/codex}"

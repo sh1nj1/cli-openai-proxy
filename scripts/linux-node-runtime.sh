@@ -3,7 +3,7 @@
 # Shared Node.js runtime preparation for the Linux installers. This file is
 # sourced by both installers; it intentionally does not change shell options.
 
-LINUX_NODE_RUNTIME_DEFAULT_VERSION="22.13.0"
+LINUX_NODE_RUNTIME_DEFAULT_VERSION="24.11.0"
 LINUX_NODE_RUNTIME_INSTALL_ROOT="/opt/cli-openai-proxy/node"
 
 linux_node_runtime_log() {

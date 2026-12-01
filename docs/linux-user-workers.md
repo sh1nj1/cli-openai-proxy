@@ -26,8 +26,8 @@ Run the one-shot installer from the checkout:
 sudo ./scripts/install-linux-user-workers.sh
 ```
 
-The installer reuses a root-trusted Node.js 22.13.0 or newer. If none exists,
-it downloads the latest official Node.js 22 Linux archive, verifies it against
+The installer reuses a root-trusted Node.js 24.11.0 or newer. If none exists,
+it downloads the latest official Node.js 24 Linux archive, verifies it against
 Node.js's published SHA-256 manifest, and installs it under
 `/opt/cli-openai-proxy/node`. A Node binary below a user-owned or
 group/world-writable path is never accepted for Multi mode.

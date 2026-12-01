@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # The installer refuses a node binary whose path has non-root owners or
 # group/world-writable parents, so normalize ownership after extracting.
-ARG NODE_VERSION=22.17.0
+ARG NODE_VERSION=24.23.0
 RUN set -eux; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
