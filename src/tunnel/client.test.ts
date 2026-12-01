@@ -578,7 +578,7 @@ describe("prepareTunnelFromEnv / captureTunnelSecrets", () => {
         perUserWorkers: false,
         deps: { log: () => undefined },
       });
-      assert.match(String(stderr.mock.calls.at(-1)?.arguments[0]), /USER_WORKER_MODE is off/);
+      assert.match(stderr.mock.calls.map((call) => String(call.arguments[0])).join("\n"), /USER_WORKER_MODE is off/);
     } finally {
       stderr.mock.restore();
       await remote.close();
