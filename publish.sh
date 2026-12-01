@@ -348,8 +348,9 @@ if [ "$NEEDS_BUMP" = true ]; then
     rollback_bump
     fail "Could not push the version bump to origin/main; nothing was published. If origin/main already has the bump commit, run 'git pull --ff-only' and rerun ./publish.sh."
   }
-  CURRENT_COMMIT=$(git rev-parse HEAD)
+  CURRENT_COMMIT=$BUMP_COMMIT
   PACKAGE_VERSION=$RELEASE_VERSION
+  verify_state_unchanged "while pushing the version bump"
   echo -e "${GREEN}  ✓ Bumped to ${RELEASE_VERSION} and pushed to origin/main${NC}"
 fi
 if [ "$PUBLISHED" = false ]; then

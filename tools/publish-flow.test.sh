@@ -630,6 +630,22 @@ assert_not_called "git tag -a"
 assert_not_called "git push origin"
 assert_not_called "gh release create"
 
+# A successful push must still leave the checkout safe to publish.
+for concurrent_change in edit-during-push edit-version-during-push commit-during-push; do
+  released_elsewhere
+  : >"$STATE_DIR/$concurrent_change"
+  run_publish "publish cli-openai-proxy@0.2.0" minor
+  assert_failure
+  case "$concurrent_change" in
+    commit-during-push) grep -Fq "HEAD changed while pushing the version bump" <<<"$OUTPUT" ;;
+    *) grep -Fq "Working tree changed while pushing the version bump" <<<"$OUTPUT" ;;
+  esac
+  assert_not_called "git reset"
+  assert_not_called "npm publish"
+  assert_not_called "git tag -a"
+  assert_not_called "gh release create"
+done
+
 # --- Rollback never discards concurrent work --------------------------------
 released_elsewhere
 : >"$STATE_DIR/fail-main-push"
