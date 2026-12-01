@@ -305,8 +305,8 @@ describe("TunnelClient", () => {
     // While the slot is busy the client must not even ask for more work.
     assert.equal(collavre.queue.length, 1);
     collavre.eventStatus = (id) => (id === "slow" ? 410 : 200);
-    await collavre.waitFor(() => collavre.finished("next"));
-    assert.equal(c.activeJobs, 0);
+    // The server records `end` before the client's job promise settles.
+    await collavre.waitFor(() => collavre.finished("next") && c.activeJobs === 0);
   });
 
   it("skips a job id that is already running", async () => {
