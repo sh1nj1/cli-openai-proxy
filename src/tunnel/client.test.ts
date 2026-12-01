@@ -370,18 +370,14 @@ describe("TunnelClient", () => {
     let localAborted = false;
     const c = client(config({ gatewayToken: "env-token" }), {
       heartbeatIntervalMs: 5,
-      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
-        if (String(input).startsWith(local.url)) {
-          // The local CLI run has not sent response headers yet.
-          return new Promise<Response>((_resolve, reject) =>
-            init?.signal?.addEventListener("abort", () => {
-              localAborted = true;
-              reject(new Error("aborted"));
-            }),
-          );
-        }
-        return fetch(input, init);
-      }) as typeof fetch,
+      // The local CLI run has not sent response headers yet.
+      localFetchImpl: ((_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () => {
+            localAborted = true;
+            reject(new Error("aborted"));
+          }),
+        )) as typeof fetch,
     });
     collavre.eventStatus = (id) => (id === "silent" ? 410 : 200);
     collavre.enqueue({ id: "silent", method: "GET", path: "/health" });

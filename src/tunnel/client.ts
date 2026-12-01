@@ -14,6 +14,8 @@ export interface TunnelClientDeps {
   /** Loopback origin of this proxy, e.g. http://127.0.0.1:3456. */
   localBase: string;
   fetchImpl?: typeof fetch;
+  /** Transport for replaying jobs against the local proxy (tests). */
+  localFetchImpl?: typeof fetch;
   log?: (message: string) => void;
   warn?: (message: string) => void;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -255,7 +257,7 @@ export class TunnelClient {
       postEvents: (id, events, signal) => this.postEvents(id, events, signal),
       signal: this.shutdown.signal,
       drainSignal: this.drain.signal,
-      fetchImpl: this.fetchImpl,
+      fetchImpl: this.deps.localFetchImpl,
       flushIntervalMs: this.deps.flushIntervalMs,
       heartbeatIntervalMs: this.deps.heartbeatIntervalMs,
       log: this.log,

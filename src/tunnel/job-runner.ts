@@ -6,6 +6,7 @@
  * result is an HTTP response. Every route keeps its own auth, validation and
  * streaming behaviour, so nothing behind this layer knows it is tunnelled.
  */
+import { localFetch } from "./local-fetch.js";
 import { checkJobTarget } from "./path-policy.js";
 
 export interface TunnelJob {
@@ -48,6 +49,7 @@ export interface JobRunnerOptions {
    * it the final upload gets DEFAULT_DRAIN_MS.
    */
   drainSignal?: AbortSignal;
+  /** Loopback transport; defaults to localFetch (no idle timeouts). */
   fetchImpl?: typeof fetch;
   flushIntervalMs?: number;
   maxBatchBytes?: number;
@@ -270,7 +272,7 @@ function errorBody(code: string, message: string): Buffer {
 
 /** Runs one job to completion. Never throws; the outcome says what happened. */
 export async function runJob(job: TunnelJob, options: JobRunnerOptions): Promise<JobOutcome> {
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? localFetch;
   const local = new AbortController();
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   // Cancel the body reader too: a pending read() must end even if the fetch
@@ -334,15 +336,14 @@ export async function runJob(job: TunnelJob, options: JobRunnerOptions): Promise
           }
           if (sink.stopReason) break;
         }
+        // A cancel/stop aborts the source, and an aborted stream may end as
+        // done rather than reject; it is not a complete response either way.
+        if (local.signal.aborted) throw local.signal.reason;
       } catch (err) {
         return await finishWithError(sink, options, close, err);
       } finally {
         await reader.cancel().catch(() => undefined);
       }
-    }
-    if (sink.stopReason) {
-      await close();
-      return sink.stopReason;
     }
     sink.push({ type: "end" });
     await close();
