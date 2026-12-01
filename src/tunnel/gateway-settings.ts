@@ -1,0 +1,61 @@
+import { addProxySecretKeys, setProxySecret, takeProxySecret } from "../config.js";
+
+/**
+ * Settings Collavre hands the proxy over the authenticated tunnel
+ * (GET /gateway_tunnel/config). They replace the keys an operator used to copy
+ * by hand from the gateway form into API_KEYS, AUTH_ADMIN_KEYS and
+ * USER_IDENTITY_HMAC_SECRET, where a single typo broke the gateway.
+ */
+export interface GatewaySettings {
+  adminKey: string;
+  completionKey: string | null;
+  identitySecret: string | null;
+  workspaceMode: "shared" | "per_user";
+  provisioning: boolean;
+}
+
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/** Returns null for a body that does not carry at least an admin key. */
+export function parseGatewaySettings(body: unknown): GatewaySettings | null {
+  if (!body || typeof body !== "object") return null;
+  const raw = body as Record<string, unknown>;
+  const adminKey = optionalString(raw.admin_key);
+  if (!adminKey) return null;
+  return {
+    adminKey,
+    completionKey: optionalString(raw.completion_key),
+    identitySecret: optionalString(raw.identity_secret),
+    workspaceMode: raw.workspace_mode === "per_user" ? "per_user" : "shared",
+    provisioning: raw.provisioning === true,
+  };
+}
+
+/**
+ * Installs the settings as proxy-only secrets. Must run before the gateway
+ * security init reads them. Keys are added to any the operator configured so
+ * other callers keep working; the identity secret must equal Collavre's, so it
+ * replaces a stale env value. An explicit PROVISION_SYNC still wins.
+ */
+export function applyGatewaySettings(
+  settings: GatewaySettings,
+  options: { env: NodeJS.ProcessEnv; perUserWorkers: boolean; warn: (message: string) => void },
+): void {
+  addProxySecretKeys("AUTH_ADMIN_KEYS", [settings.adminKey]);
+  if (settings.completionKey) addProxySecretKeys("API_KEYS", [settings.completionKey]);
+
+  if (options.perUserWorkers && settings.identitySecret) {
+    const configured = takeProxySecret("USER_IDENTITY_HMAC_SECRET")?.trim();
+    if (configured && configured !== settings.identitySecret) {
+      options.warn("[tunnel] USER_IDENTITY_HMAC_SECRET differs from Collavre's identity secret; using Collavre's");
+    }
+    setProxySecret("USER_IDENTITY_HMAC_SECRET", settings.identitySecret);
+  }
+  if (settings.workspaceMode === "per_user" && !options.perUserWorkers) {
+    options.warn("[tunnel] Collavre expects per-user workspaces but USER_WORKER_MODE is off; requests share one workspace");
+  }
+
+  if (settings.provisioning && options.env.PROVISION_SYNC === undefined) options.env.PROVISION_SYNC = "1";
+}

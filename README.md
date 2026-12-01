@@ -185,8 +185,11 @@ COLLAVRE_REGISTRATION_TOKEN=<one-time token from Collavre> \
 cli-openai-proxy
 ```
 
-The proxy long-polls Collavre over HTTPS for requests and uploads the results;
-no inbound port is opened. See [docs/reverse-tunnel.md](docs/reverse-tunnel.md)
+Those two variables are the whole setup: on start the proxy fetches its
+completion key, admin key and identity secret from Collavre and turns on skill
+provisioning, so `API_KEYS`, `AUTH_ADMIN_KEYS` and `PROVISION_SYNC` need not be
+set. The proxy long-polls Collavre over HTTPS for requests and uploads the
+results; no inbound port is opened. See [docs/reverse-tunnel.md](docs/reverse-tunnel.md)
 for the security trade-offs, settings and wire protocol.
 
 ## Features
@@ -251,7 +254,7 @@ for the security trade-offs, settings and wire protocol.
 | `PROVISION_MAX_WORKSPACES_PER_USER` | `32` | Bound named workspaces per user/worker |
 | `USER_WORKER_PROVISIONER_ENDPOINT` | platform default | Provisioner Unix socket or Windows Named Pipe |
 | `COLLAVRE_URL` | *(unset)* | Enables the [reverse tunnel](docs/reverse-tunnel.md) to this Collavre |
-| `COLLAVRE_REGISTRATION_TOKEN` / `COLLAVRE_GATEWAY_TOKEN` | *(unset)* | Tunnel credential: one-time registration token, or a long-lived credential |
+| `COLLAVRE_REGISTRATION_TOKEN` | *(unset)* | One-time token exchanged for the tunnel credential on first start |
 | `TIMEOUT` | `0` (none) | Per-request ceiling in ms |
 | `DEBUG` | *(unset)* | Verbose logging |
 
@@ -638,8 +641,8 @@ src/
 - Proxy access keys, user-identity secrets and reverse-tunnel credentials are
   captured before startup preflight and removed from every CLI subprocess
   environment
-- The reverse tunnel only dials out, relays a fixed route allowlist to the
-  loopback listener, and can refuse the admin routes (`TUNNEL_ALLOW_ADMIN=false`)
+- The reverse tunnel only dials out and relays a fixed route allowlist to the
+  loopback listener; the keys Collavre hands it are held in memory, never on disk
 - Per-user mode never trusts the OpenAI `user` field, and never falls back to a
   shared account when identity, provisioning, or worker connection fails
 - Codex provisioning forwards an API key to `codex login` over stdin; the CLI

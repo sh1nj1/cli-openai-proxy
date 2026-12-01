@@ -8,6 +8,7 @@
 import { PKG_VERSION } from "../config.js";
 import type { TunnelConfig } from "./config.js";
 import { clearCredential, loadCredential, saveCredential } from "./credential-store.js";
+import { parseGatewaySettings, type GatewaySettings } from "./gateway-settings.js";
 import { isValidJob, runJob, type PostResult, type TunnelEvent, type TunnelJob } from "./job-runner.js";
 
 export interface TunnelClientDeps {
@@ -33,6 +34,7 @@ export type TunnelState = "idle" | "registering" | "connected" | "backoff" | "re
 export class TunnelConfigError extends Error {}
 
 const BACKOFF_BASE_MS = 1_000;
+const REVOKED = Symbol("revoked");
 const BACKOFF_MAX_MS = 30_000;
 
 export function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -69,7 +71,7 @@ export class TunnelClient {
   private readonly active = new Map<string, Promise<void>>();
   private slotWaiter: (() => void) | null = null;
   private credential: string | null = null;
-  private credentialFromFile = false;
+  private prepared: Promise<GatewaySettings | null> | null = null;
   private loop: Promise<void> | null = null;
   private failures = 0;
   state: TunnelState = "idle";
@@ -85,12 +87,37 @@ export class TunnelClient {
   }
 
   /**
-   * Resolves a credential (registering if needed) and starts the poll loop in
-   * the background. Throws TunnelConfigError when no usable credential can be
-   * obtained — a misconfiguration the operator must fix, not a transient fault.
+   * Resolves a credential (registering if needed) and fetches the gateway
+   * settings Collavre hands out. Runs before the local server starts so its
+   * auth init sees the keys. Throws TunnelConfigError when no usable
+   * credential can be obtained — a misconfiguration the operator must fix,
+   * not a transient fault. Null = this Collavre predates the settings endpoint.
    */
+  prepare(): Promise<GatewaySettings | null> {
+    this.prepared ??= this.resolveSettings();
+    return this.prepared;
+  }
+
+  private async resolveSettings(): Promise<GatewaySettings | null> {
+    const registered = await this.resolveCredential();
+    let settings = await this.fetchSettings();
+    // A stored credential revoked in Collavre, with a fresh registration token
+    // in the env: the operator reissued, so register now instead of exiting.
+    if (settings === REVOKED && !registered && this.config.registrationToken) {
+      await this.register(this.config.registrationToken);
+      settings = await this.fetchSettings();
+    }
+    if (settings === REVOKED) {
+      throw new TunnelConfigError(
+        "Collavre rejected the gateway credential (revoked?); set a new COLLAVRE_REGISTRATION_TOKEN",
+      );
+    }
+    return settings;
+  }
+
+  /** Prepares (if not done yet) and starts the poll loop in the background. */
   async start(): Promise<void> {
-    await this.resolveCredential();
+    await this.prepare();
     this.loop = this.pollLoop();
   }
 
@@ -141,23 +168,57 @@ export class TunnelClient {
     };
   }
 
-  private async resolveCredential(): Promise<void> {
-    if (this.config.gatewayToken) {
-      this.credential = this.config.gatewayToken;
-      return;
-    }
+  /** Returns whether it registered (false = reused the stored credential). */
+  private async resolveCredential(): Promise<boolean> {
     const stored = await loadCredential(this.config.credentialFile, this.config.collavreUrl);
     if (stored) {
       this.credential = stored.credential;
-      this.credentialFromFile = true;
-      return;
+      return false;
     }
     if (!this.config.registrationToken) {
       throw new TunnelConfigError(
-        "COLLAVRE_URL is set but there is no credential: set COLLAVRE_REGISTRATION_TOKEN (one-time) or COLLAVRE_GATEWAY_TOKEN",
+        "COLLAVRE_URL is set but there is no credential: set COLLAVRE_REGISTRATION_TOKEN (one-time, from the Collavre gateway page)",
       );
     }
     await this.register(this.config.registrationToken);
+    return true;
+  }
+
+  /**
+   * Retries until Collavre answers: the keys are not cached on disk (a CLI
+   * child running as this user could read them), so without an answer the
+   * proxy would come up unable to authenticate Collavre's requests.
+   */
+  private async fetchSettings(): Promise<GatewaySettings | null | typeof REVOKED> {
+    for (;;) {
+      if (this.shutdown.signal.aborted) throw new TunnelConfigError("stopped while fetching gateway settings");
+      let response: Response;
+      try {
+        response = await this.fetchImpl(this.url("/gateway_tunnel/config"), {
+          method: "GET",
+          headers: this.headers(),
+          signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(30_000)]),
+        });
+      } catch (err) {
+        await this.backoff(`gateway settings fetch failed: ${(err as Error).message}`);
+        continue;
+      }
+      if (response.status === 404) {
+        this.warn("[tunnel] Collavre does not hand out gateway settings; configure API_KEYS / AUTH_ADMIN_KEYS manually");
+        return null;
+      }
+      if (response.status === 401 || response.status === 403) {
+        await clearCredential(this.config.credentialFile).catch(() => undefined);
+        return REVOKED;
+      }
+      if (response.ok) {
+        const settings = parseGatewaySettings(await response.json().catch(() => null));
+        if (!settings) throw new TunnelConfigError("gateway settings response carried no admin key");
+        this.failures = 0;
+        return settings;
+      }
+      await this.backoff(`gateway settings fetch failed: HTTP ${response.status}`);
+    }
   }
 
   private async register(token: string): Promise<void> {
@@ -182,7 +243,6 @@ export class TunnelClient {
           throw new TunnelConfigError("registration response carried no credential");
         }
         this.credential = body.credential;
-        this.credentialFromFile = true;
         await saveCredential(this.config.credentialFile, {
           collavreUrl: this.config.collavreUrl,
           credential: body.credential,
@@ -253,7 +313,6 @@ export class TunnelClient {
     if (this.active.has(job.id)) return;
     const run = runJob(job, {
       localBase: this.deps.localBase,
-      allowAdmin: this.config.allowAdmin,
       postEvents: (id, events, signal) => this.postEvents(id, events, signal),
       signal: this.shutdown.signal,
       drainSignal: this.drain.signal,
@@ -324,7 +383,7 @@ export class TunnelClient {
     if (this.state === "revoked") return;
     this.state = "revoked";
     this.warn("[tunnel] Collavre rejected the gateway credential (revoked?). Tunnel stopped; re-register with a new COLLAVRE_REGISTRATION_TOKEN.");
-    if (this.credentialFromFile) await clearCredential(this.config.credentialFile).catch(() => undefined);
+    await clearCredential(this.config.credentialFile).catch(() => undefined);
     this.shutdown.abort();
     this.slotWaiter?.();
   }

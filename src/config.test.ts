@@ -7,6 +7,8 @@ import {
   getTimeoutMs,
   DEFAULT_TIMEOUT_MS,
   PROXY_ONLY_SECRET_VARS,
+  addProxySecretKeys,
+  setProxySecret,
   takeProxySecret,
   blankedProxySecrets,
   resetCapturedProxySecrets,
@@ -145,6 +147,23 @@ describe("proxy-only secrets", () => {
     process.env.API_KEYS = "sk-two";
     assert.equal(takeProxySecret("API_KEYS"), "sk-two", "an operator re-setting the variable means to change the keys");
     assert.equal(takeProxySecret("API_KEYS"), "sk-two", "and the capture now holds the newer value");
+  });
+
+  it("addProxySecretKeys merges into the configured list and removes it from the environment", () => {
+    process.env.AUTH_ADMIN_KEYS = " ops , ";
+    addProxySecretKeys("AUTH_ADMIN_KEYS", ["handed-out", "ops"]);
+    assert.equal(takeProxySecret("AUTH_ADMIN_KEYS"), "ops,handed-out");
+    assert.equal("AUTH_ADMIN_KEYS" in process.env, false);
+    delete process.env.API_KEYS;
+    addProxySecretKeys("API_KEYS", ["only"]);
+    assert.equal(takeProxySecret("API_KEYS"), "only");
+  });
+
+  it("setProxySecret replaces the configured value and removes it from the environment", () => {
+    process.env.USER_IDENTITY_HMAC_SECRET = "old";
+    setProxySecret("USER_IDENTITY_HMAC_SECRET", "new");
+    assert.equal(takeProxySecret("USER_IDENTITY_HMAC_SECRET"), "new");
+    assert.equal("USER_IDENTITY_HMAC_SECRET" in process.env, false);
   });
 
   it("blankedProxySecrets shadows every proxy-only key with an empty value", () => {

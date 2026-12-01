@@ -1,6 +1,5 @@
-import { hostname } from "os";
+import { homedir, hostname } from "os";
 import path from "path";
-import { homedir } from "os";
 
 /**
  * Reverse-tunnel configuration.
@@ -12,23 +11,20 @@ import { homedir } from "os";
 export interface TunnelConfig {
   /** Collavre origin the proxy dials, without a trailing slash. */
   collavreUrl: string;
-  /** Long-lived gateway credential supplied directly by the operator. */
-  gatewayToken?: string;
   /** One-time token exchanged for a credential on first start. */
   registrationToken?: string;
   /** Where an exchanged credential is persisted (mode 0600). */
   credentialFile: string;
-  /** Display name reported to Collavre at registration. */
+  /** Display name reported to Collavre (the host name). */
   name: string;
   /** Jobs run at once; the poll asks for at most the free slots. */
   maxConcurrency: number;
-  /** Whether /v1/auth/* and /v1/provision* may be relayed. */
-  allowAdmin: boolean;
   /** Server-side long-poll hold, in seconds. */
   pollWaitSeconds: number;
 }
 
 export const DEFAULT_MAX_CONCURRENCY = 4;
+/** Collavre caps the hold at 25 s, so asking for more buys nothing. */
 export const DEFAULT_POLL_WAIT_SECONDS = 25;
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -36,11 +32,6 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 function truthy(raw: string | undefined): boolean {
   if (raw === undefined) return false;
   return ["1", "true", "yes", "enabled"].includes(raw.trim().toLowerCase());
-}
-
-function falsy(raw: string | undefined): boolean {
-  if (raw === undefined) return false;
-  return ["0", "false", "no", "disabled"].includes(raw.trim().toLowerCase());
 }
 
 function positiveInt(raw: string | undefined, fallback: number, max: number): number {
@@ -82,18 +73,17 @@ export function normalizeCollavreUrl(raw: string, allowInsecure = false): string
 
 /**
  * Reads tunnel settings from the environment. Returns null when COLLAVRE_URL is
- * unset (tunnel disabled). Secrets are passed in rather than read here because
- * the caller removes them from process.env at boot (see takeProxySecret).
+ * unset (tunnel disabled). The registration token is passed in rather than read
+ * here because the caller removes it from process.env at boot (see takeProxySecret).
  */
 export function readTunnelConfig(
   env: NodeJS.ProcessEnv,
-  secrets: { gatewayToken?: string; registrationToken?: string },
+  secrets: { registrationToken?: string },
 ): TunnelConfig | null {
   const rawUrl = env.COLLAVRE_URL?.trim();
   if (!rawUrl) return null;
 
   const collavreUrl = normalizeCollavreUrl(rawUrl, truthy(env.TUNNEL_ALLOW_INSECURE));
-  const gatewayToken = secrets.gatewayToken?.trim() || undefined;
   const registrationToken = secrets.registrationToken?.trim() || undefined;
   const credentialFile =
     env.TUNNEL_CREDENTIAL_FILE?.trim() ||
@@ -101,15 +91,11 @@ export function readTunnelConfig(
 
   return {
     collavreUrl,
-    gatewayToken,
     registrationToken,
     credentialFile,
-    name: env.TUNNEL_NAME?.trim() || hostname(),
+    name: hostname(),
     maxConcurrency: positiveInt(env.TUNNEL_MAX_CONCURRENCY, DEFAULT_MAX_CONCURRENCY, 64),
-    // Admin relay defaults on: Collavre drives CLI login and provisioning
-    // through it. The proxy still demands AUTH_ADMIN_KEYS on those routes.
-    allowAdmin: !falsy(env.TUNNEL_ALLOW_ADMIN),
-    pollWaitSeconds: positiveInt(env.TUNNEL_POLL_WAIT_SECONDS, DEFAULT_POLL_WAIT_SECONDS, 60),
+    pollWaitSeconds: DEFAULT_POLL_WAIT_SECONDS,
   };
 }
 

@@ -5,28 +5,25 @@ import { checkJobTarget } from "./path-policy.js";
 describe("checkJobTarget", () => {
   it("allows the public routes Collavre drives, keeping the query", () => {
     for (const p of ["/health", "/health/ready", "/v1/models", "/v1/chat/completions"]) {
-      assert.deepEqual(checkJobTarget("GET", p, false), { allowed: true, pathname: p, search: "" });
+      assert.deepEqual(checkJobTarget("GET", p), { allowed: true, pathname: p, search: "" });
     }
-    assert.deepEqual(checkJobTarget("GET", "/health/ready?x=1", false), {
+    assert.deepEqual(checkJobTarget("GET", "/health/ready?x=1"), {
       allowed: true,
       pathname: "/health/ready",
       search: "?x=1",
     });
   });
 
-  it("gates admin routes on allowAdmin", () => {
+  it("relays the admin routes Collavre drives for CLI login and provisioning", () => {
     for (const p of ["/v1/auth/engines", "/v1/auth/claude/sessions/abc", "/v1/provision", "/v1/provision/items/skill/x/approve"]) {
-      assert.equal(checkJobTarget("POST", p, true).allowed, true, p);
-      const denied = checkJobTarget("POST", p, false);
-      assert.equal(denied.allowed, false);
-      assert.match((denied as { reason: string }).reason, /TUNNEL_ALLOW_ADMIN/);
+      assert.equal(checkJobTarget("POST", p).allowed, true, p);
     }
   });
 
   it("refuses unlisted routes and methods", () => {
-    assert.match((checkJobTarget("GET", "/v1/usage", true) as { reason: string }).reason, /not relayed/);
-    assert.match((checkJobTarget("GET", "/auth", true) as { reason: string }).reason, /not relayed/);
-    assert.match((checkJobTarget("CONNECT", "/health", true) as { reason: string }).reason, /method/);
+    assert.match((checkJobTarget("GET", "/v1/usage") as { reason: string }).reason, /not relayed/);
+    assert.match((checkJobTarget("GET", "/auth") as { reason: string }).reason, /not relayed/);
+    assert.match((checkJobTarget("CONNECT", "/health") as { reason: string }).reason, /method/);
   });
 
   it("refuses targets that could escape normalization or the host", () => {
@@ -41,8 +38,8 @@ describe("checkJobTarget", () => {
       "/v1/models#frag",
       "/v1/ models",
     ]) {
-      assert.equal(checkJobTarget("GET", t, true).allowed, false, t);
+      assert.equal(checkJobTarget("GET", t).allowed, false, t);
     }
-    assert.equal(checkJobTarget("GET", 42 as unknown as string, true).allowed, false);
+    assert.equal(checkJobTarget("GET", 42 as unknown as string).allowed, false);
   });
 });

@@ -16,7 +16,7 @@ import { defaultModelForHost } from "../adapter/paperclip-registry.js";
 import { userWorkerModeEnabled } from "../config.js";
 import { createPlatformProvisioner } from "../isolation/provisioner-client.js";
 import { UserWorkerProxy } from "../isolation/worker-proxy.js";
-import { captureTunnelSecrets, startTunnelFromEnv, type TunnelClient } from "../tunnel/index.js";
+import { captureTunnelSecrets, prepareTunnelFromEnv } from "../tunnel/index.js";
 
 const DEFAULT_PORT = 3456;
 
@@ -37,8 +37,19 @@ async function main(): Promise<void> {
   // Capture gateway-only credentials before preflight launches any CLI child.
   // createApp re-initializes from the in-memory capture when the listener starts.
   const perUserWorkers = userWorkerModeEnabled();
+  // The tunnel goes first: the keys Collavre hands out must be installed
+  // before the security init below reads them.
+  const tunnel = await prepareTunnelFromEnv({
+    env: process.env,
+    secrets: captureTunnelSecrets(),
+    host,
+    port,
+    perUserWorkers,
+  }).catch((err: Error) => {
+    console.error(`[tunnel] ${err.message}`);
+    process.exit(1);
+  });
   const security = initializeGatewaySecurity(perUserWorkers);
-  const tunnelSecrets = captureTunnelSecrets();
 
   // Preflight. Claude CLI / auth are non-fatal: the proxy also serves
   // non-Claude adapter models (e.g. paperclip/codex_local),
@@ -74,7 +85,6 @@ async function main(): Promise<void> {
   console.log("    --no-session-persistence --dangerously-skip-permissions");
 
   // Start server
-  let tunnel: TunnelClient | null = null;
   try {
     const userWorkerProxy = perUserWorkers
       ? new UserWorkerProxy(createPlatformProvisioner())
@@ -89,8 +99,8 @@ async function main(): Promise<void> {
     console.log(`  GET  ${baseUrl}/health`);
     if (security.admin.enabled) console.log(`  GET  ${baseUrl}/auth`);
 
-    tunnel = await startTunnelFromEnv({ env: process.env, secrets: tunnelSecrets, host, port });
     if (tunnel) {
+      await tunnel.start();
       console.log("\n[Reverse Tunnel]");
       console.log(`  Collavre:  ${process.env.COLLAVRE_URL}`);
       console.log("  Outbound only; no inbound port is required for Collavre.");

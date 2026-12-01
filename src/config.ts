@@ -47,9 +47,8 @@ export const PROXY_ONLY_SECRET_VARS = [
   "USER_API_KEYS",
   "USER_IDENTITY_HMAC_SECRET",
   "PROVISION_MANIFEST_URL",
-  // Reverse-tunnel credentials: whoever holds one can poll this gateway's jobs
-  // (other users' prompts) from Collavre, so no CLI child may inherit them.
-  "COLLAVRE_GATEWAY_TOKEN",
+  // Reverse-tunnel registration token: whoever holds an unused one can claim
+  // this gateway's jobs (other users' prompts), so no CLI child may inherit it.
   "COLLAVRE_REGISTRATION_TOKEN",
 ] as const;
 
@@ -82,6 +81,24 @@ export function takeProxySecret(name: (typeof PROXY_ONLY_SECRET_VARS)[number]): 
   // re-init from an environment this function itself emptied — silently
   // disabling completion auth. The capture is the value from here on.
   return captured.get(name);
+}
+
+/**
+ * Adds keys to a comma-separated proxy-only key list (API_KEYS,
+ * AUTH_ADMIN_KEYS) without dropping the ones the operator configured, so keys
+ * Collavre hands over the tunnel coexist with keys for other callers.
+ */
+export function addProxySecretKeys(name: "API_KEYS" | "AUTH_ADMIN_KEYS", keys: string[]): void {
+  const merged = new Set(
+    [...(takeProxySecret(name) ?? "").split(","), ...keys].map((key) => key.trim()).filter(Boolean),
+  );
+  captured.set(name, [...merged].join(","));
+}
+
+/** Replaces a single-valued proxy-only secret; the caller owns the precedence decision. */
+export function setProxySecret(name: "USER_IDENTITY_HMAC_SECRET", value: string): void {
+  takeProxySecret(name);
+  captured.set(name, value);
 }
 
 /** Forget captured secrets. Tests only — nothing in a running proxy un-configures a key. */

@@ -37,12 +37,10 @@ describe("readTunnelConfig", () => {
     const config = readTunnelConfig({ COLLAVRE_URL: "https://c.example.com" }, { registrationToken: " reg " });
     assert.deepEqual(config, {
       collavreUrl: "https://c.example.com",
-      gatewayToken: undefined,
       registrationToken: "reg",
       credentialFile: path.join(homedir(), ".cli-openai-proxy", "tunnel-credential.json"),
       name: hostname(),
       maxConcurrency: 4,
-      allowAdmin: true,
       pollWaitSeconds: 25,
     });
   });
@@ -53,30 +51,22 @@ describe("readTunnelConfig", () => {
         COLLAVRE_URL: "http://c.internal",
         TUNNEL_ALLOW_INSECURE: "yes",
         TUNNEL_CREDENTIAL_FILE: "/tmp/cred.json",
-        TUNNEL_NAME: "office-1",
         TUNNEL_MAX_CONCURRENCY: "1000",
-        TUNNEL_ALLOW_ADMIN: "false",
-        TUNNEL_POLL_WAIT_SECONDS: "5",
       },
-      { gatewayToken: "tok", registrationToken: "" },
+      { registrationToken: "" },
     );
     assert.equal(config?.collavreUrl, "http://c.internal");
-    assert.equal(config?.gatewayToken, "tok");
     assert.equal(config?.registrationToken, undefined);
     assert.equal(config?.credentialFile, "/tmp/cred.json");
-    assert.equal(config?.name, "office-1");
     assert.equal(config?.maxConcurrency, 64);
-    assert.equal(config?.allowAdmin, false);
-    assert.equal(config?.pollWaitSeconds, 5);
   });
 
   it("falls back on invalid numbers", () => {
     const config = readTunnelConfig(
-      { COLLAVRE_URL: "https://c.example.com", TUNNEL_MAX_CONCURRENCY: "zero", TUNNEL_POLL_WAIT_SECONDS: "-1" },
+      { COLLAVRE_URL: "https://c.example.com", TUNNEL_MAX_CONCURRENCY: "zero" },
       {},
     );
     assert.equal(config?.maxConcurrency, 4);
-    assert.equal(config?.pollWaitSeconds, 25);
   });
 });
 
