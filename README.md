@@ -456,7 +456,7 @@ request under the model that produced most of its output.
 
 ## Prerequisites
 
-- **Node.js >= 22.13.0**
+- **Node.js >= 24.11.0**
 - **At least one supported agent CLI**, installed and authenticated with your own
   credential:
   ```bash
@@ -526,8 +526,8 @@ chmod go-w /path/to/cli-openai-proxy/..  # only if the reported parent needs it
 ./scripts/install-linux-single-user.sh
 ```
 
-The installer reuses a trusted Node.js 22.13.0 or newer, or downloads and
-checksum-verifies the latest supported Node.js 22 runtime under `/opt` when none is
+The installer reuses a trusted Node.js 24.11.0 or newer, or downloads and
+checksum-verifies the latest supported Node.js 24 runtime under `/opt` when none is
 available. It installs dependencies, builds the project, and enables the
 `com.cli-openai-proxy.service` systemd user service. It also installs the
 engine CLIs (`INSTALL_CLIS`, default `@anthropic-ai/claude-code @openai/codex`)

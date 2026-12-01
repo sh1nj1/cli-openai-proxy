@@ -175,7 +175,9 @@ test("Linux installers share one minimum Node.js runtime policy", async () => {
     readScript("install-linux-user-workers.sh"),
   ]);
 
-  assert.match(runtime, /LINUX_NODE_RUNTIME_DEFAULT_VERSION="22\.13\.0"/);
+  assert.match(runtime, /LINUX_NODE_RUNTIME_DEFAULT_VERSION="24\.11\.0"/);
+  assert.match(single, /MIN_NODE_VERSION="24\.11\.0"/);
+  assert.match(multi, /MIN_NODE_VERSION="24\.11\.0"/);
   assert.match(runtime, /linux_node_runtime_find_existing "\$minimum" "\$trust_mode"/);
   assert.match(runtime, /linux_node_runtime_install "\$minimum"/);
   assert.match(runtime, /SHASUMS256\.txt/);

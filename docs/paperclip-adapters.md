@@ -119,12 +119,8 @@ login flow instead of reading an opaque stream error.
   single-pass and never re-scans the resolved value, the user's own `{{ … }}`
   survive — the same guarantee `claude_local` gets via its non-templated
   `paperclipTaskMarkdown` section.
-- The Paperclip packages pull transitive dependencies whose highest floor is
-  `acpx@0.12.0` (`engines.node >= 22.13.0`; `@agentclientprotocol/claude-agent-acp`
-  requires `>= 22`), so this proxy declares `engines.node >= 22.13.0` to match the
-  real install requirement. The ACP lane itself is never exercised at runtime
-  (`engine: "cli"` always wins), but the packages are still installed, so the
-  engine declaration must reflect them.
+- The Paperclip adapter packages require Node.js 24.11.0 or newer, so the proxy
+  declares the same minimum. The proxy uses `engine: "cli"` to run the adapters.
 - Client disconnect mid-run is honored even in the brief window before the
   adapter spawns its child: `kill()` records the requested signal, and once
   `onSpawn` reports the child identifiers the runner immediately signals the
