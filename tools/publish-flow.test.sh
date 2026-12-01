@@ -48,8 +48,12 @@ case "${1:-} ${2:-}" in
     if [ -f "$STATE_DIR/dirty-status-from" ] &&
       [ "$STATUS_CALLS" -ge "$(/bin/cat "$STATE_DIR/dirty-status-from")" ]; then
       printf ' M src/app.ts\n'
+    elif [ -f "$STATE_DIR/dirty-now" ]; then
+      printf ' M src/app.ts\n'
     fi
     ;;
+  "cat-file -e") [ ! -f "$STATE_DIR/missing-published-commit" ] ;;
+  "merge-base --is-ancestor") [ ! -f "$STATE_DIR/not-ancestor" ] ;;
   "remote get-url") printf '%s\n' git@github.com:sh1nj1/cli-openai-proxy.git ;;
   "fetch --quiet")
     FETCH_CALLS=$(( $(/bin/cat "$STATE_DIR/fetch-calls" 2>/dev/null || printf 0) + 1 ))
@@ -67,7 +71,7 @@ case "${1:-} ${2:-}" in
     printf '%s\n' "${TARGET:-$CURRENT_SHA}"
     ;;
   "tag -a")
-    head_sha >"$STATE_DIR/tag-$3"
+    if [ -n "${6:-}" ]; then printf '%s\n' "$6" >"$STATE_DIR/tag-$3"; else head_sha >"$STATE_DIR/tag-$3"; fi
     ;;
   "log --format=%B")
     [ ! -f "$STATE_DIR/commits" ] || /bin/cat "$STATE_DIR/commits"
@@ -86,6 +90,11 @@ case "${1:-} ${2:-}" in
     ;;
   "push origin")
     if [ "${3:-}" = "HEAD:main" ]; then
+      # Simulate another process touching the checkout while the push runs.
+      [ ! -f "$STATE_DIR/edit-during-push" ] || : >"$STATE_DIR/dirty-now"
+      if [ -f "$STATE_DIR/commit-during-push" ]; then
+        printf '%s\n' 4444444444444444444444444444444444444444 >"$STATE_DIR/head"
+      fi
       [ ! -f "$STATE_DIR/fail-main-push" ]
       head_sha >"$STATE_DIR/remote-head"
     elif [ -f "$STATE_DIR/fail-git-push" ]; then
@@ -195,7 +204,23 @@ fi
 exec "$REAL_NODE" "\$@"
 EOF
 
-chmod +x "$FAKE_BIN/git" "$FAKE_BIN/npm" "$FAKE_BIN/gh" "$FAKE_BIN/node"
+# glibc locales (e.g. en_US.UTF-8) collate while ignoring punctuation, so
+# package.json sorts before package-lock.json; BSD/macOS sort does not. Emulate
+# glibc unless the C/POSIX locale is forced, so the test behaves the same everywhere.
+cat >"$FAKE_BIN/sort" <<EOF
+#!/usr/bin/env bash
+case "\${LC_ALL:-\${LC_COLLATE:-\${LANG:-C}}}" in
+  C|POSIX|C.UTF-8) exec /usr/bin/env LC_ALL=C /usr/bin/sort "\$@" ;;
+esac
+exec "$REAL_NODE" -e '
+  const lines = require("fs").readFileSync(0, "utf8").split("\\n").filter(Boolean);
+  const key = (l) => l.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+  lines.sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+  process.stdout.write(lines.map((l) => l + "\\n").join(""));
+'
+EOF
+
+chmod +x "$FAKE_BIN/git" "$FAKE_BIN/npm" "$FAKE_BIN/gh" "$FAKE_BIN/node" "$FAKE_BIN/sort"
 
 reset_state() {
   find "$STATE_DIR" -mindepth 1 -maxdepth 1 -type f -delete
@@ -525,6 +550,93 @@ NPM_PUBLISH_MODE=success
 run_publish "publish cli-openai-proxy@0.1.0"
 assert_failure
 grep -Fq "origin/main changed while waiting for confirmation" <<<"$OUTPUT"
+assert_not_called "npm publish"
+
+# --- Locale-independent bump validation -------------------------------------
+# Under en_US.UTF-8, sort places package.json before package-lock.json.
+released_elsewhere
+LC_ALL=en_US.UTF-8 run_publish "publish cli-openai-proxy@0.2.0" minor
+assert_bumped_and_released 0.2.0
+
+# --- Unfinished previous release --------------------------------------------
+# 0.1.0 reached npm from 2222 but its tag/release never landed, and main moved
+# on. The rerun must finish 0.1.0 on its published commit, not bump past it.
+unfinished_elsewhere() {
+  reset_state
+  printf '%s\n' 2222222222222222222222222222222222222222 >"$STATE_DIR/published-0.1.0"
+}
+
+unfinished_elsewhere
+run_publish "finalize cli-openai-proxy@0.1.0" minor
+assert_success
+grep -Fq "Rerun ./publish.sh" <<<"$OUTPUT"
+assert_not_called "npm version"
+assert_not_called "npm publish"
+assert_not_called "npm run lint"
+assert_called "git tag -a v0.1.0 -m cli-openai-proxy 0.1.0 2222222222222222222222222222222222222222"
+assert_called "git push origin v0.1.0"
+assert_called "gh release create v0.1.0 --verify-tag"
+[ "$(/bin/cat "$STATE_DIR/tag-v0.1.0")" = 2222222222222222222222222222222222222222 ]
+# The follow-up run now bumps normally.
+: >"$STATE_DIR/calls"
+run_publish "publish cli-openai-proxy@0.2.0" minor
+assert_bumped_and_released 0.2.0
+
+# Tag created locally but its push failed: reuse it, push, create the release.
+unfinished_elsewhere
+printf '%s\n' 2222222222222222222222222222222222222222 >"$STATE_DIR/tag-v0.1.0"
+run_publish "finalize cli-openai-proxy@0.1.0"
+assert_success
+assert_not_called "git tag -a"
+assert_called "git push origin v0.1.0"
+assert_called "gh release create v0.1.0"
+assert_not_called "npm version"
+
+# A local tag on a different commit than the published one is a conflict.
+unfinished_elsewhere
+printf '%s\n' 5555555555555555555555555555555555555555 >"$STATE_DIR/tag-v0.1.0"
+run_publish "finalize cli-openai-proxy@0.1.0"
+assert_failure
+grep -Fq "instead of the published commit" <<<"$OUTPUT"
+assert_not_called "git push origin v0.1.0"
+assert_not_called "gh release create"
+
+# The published commit must be part of main's history.
+unfinished_elsewhere
+: >"$STATE_DIR/not-ancestor"
+run_publish "finalize cli-openai-proxy@0.1.0"
+assert_failure
+grep -Fq "which is not on main" <<<"$OUTPUT"
+assert_not_called "git tag -a"
+assert_not_called "gh release create"
+
+# Declining the finalize confirmation changes nothing.
+unfinished_elsewhere
+run_publish "nope"
+assert_failure
+grep -Fq "Publish cancelled" <<<"$OUTPUT"
+assert_not_called "git tag -a"
+assert_not_called "git push origin"
+assert_not_called "gh release create"
+
+# --- Rollback never discards concurrent work --------------------------------
+released_elsewhere
+: >"$STATE_DIR/fail-main-push"
+: >"$STATE_DIR/edit-during-push"
+run_publish "publish cli-openai-proxy@0.2.0" minor
+assert_failure
+grep -Fq "not rolling back so they are kept" <<<"$OUTPUT"
+grep -Fq "src/app.ts" <<<"$OUTPUT"
+assert_not_called "git reset"
+assert_not_called "npm publish"
+
+released_elsewhere
+: >"$STATE_DIR/fail-main-push"
+: >"$STATE_DIR/commit-during-push"
+run_publish "publish cli-openai-proxy@0.2.0" minor
+assert_failure
+grep -Fq "HEAD moved to 4444444444444444444444444444444444444444" <<<"$OUTPUT"
+assert_not_called "git reset"
 assert_not_called "npm publish"
 
 echo "publish flow tests passed"

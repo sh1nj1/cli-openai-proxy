@@ -74,6 +74,11 @@ versions in feature PRs.
   creates the `vX.Y.Z` tag and GitHub Release.
 - If a step fails after the bump was pushed, rerun `./publish.sh` with no
   argument; it resumes the new version without bumping again.
+- If an earlier release reached npm but its tag or GitHub Release is missing,
+  the script first finalizes that release on the published commit (typed
+  `finalize ...` confirmation) and exits; rerun it to release newer commits.
+- A failed bump is rolled back only when the checkout still holds nothing but
+  the script's own bump; concurrent commits or edits are left in place.
 
 ## Reporting Issues
 

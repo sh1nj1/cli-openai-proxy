@@ -94,8 +94,53 @@ suggest_release_type() {
   fi
 }
 
+# Undo a failed bump, but only when the repository is still exactly what this
+# script produced: HEAD at the base or our bump commit, and nothing but the two
+# version files modified. Anything else (a concurrent edit or commit) is left in
+# place for the operator instead of being discarded by reset --hard.
 rollback_bump() {
+  local head others
+  head=$(git rev-parse HEAD)
+  if [ "$head" != "$BASE_COMMIT" ] && { [ -z "$BUMP_COMMIT" ] || [ "$head" != "$BUMP_COMMIT" ]; }; then
+    echo -e "${RED}HEAD moved to ${head} during the bump; not rolling back. Restore main manually.${NC}" >&2
+    return 0
+  fi
+  others=$(git status --porcelain --untracked-files=all | grep -Ev '^.. (package\.json|package-lock\.json)$' || true)
+  if [ -n "$others" ]; then
+    echo -e "${RED}Other files changed during the bump; not rolling back so they are kept:${NC}" >&2
+    echo "$others" >&2
+    return 0
+  fi
   git reset --quiet --hard "$BASE_COMMIT"
+}
+
+# The registry has PACKAGE_VERSION from an older commit, but its GitHub Release
+# is missing (an earlier run failed after npm publish). Finish that release on the
+# published commit before any new version is cut, then stop; a rerun bumps.
+finalize_previous_release() {
+  local published_commit=$1 local_tag_commit confirmation expected
+  git cat-file -e "${published_commit}^{commit}" 2>/dev/null ||
+    fail "${PACKAGE_NAME}@${PACKAGE_VERSION} was published from ${published_commit}, which is not in this repository."
+  git merge-base --is-ancestor "$published_commit" HEAD ||
+    fail "${PACKAGE_NAME}@${PACKAGE_VERSION} was published from ${published_commit}, which is not on main."
+  if git show-ref --verify --quiet "refs/tags/$TAG"; then
+    local_tag_commit=$(git rev-list -n 1 "$TAG")
+    [ "$local_tag_commit" = "$published_commit" ] ||
+      fail "Git tag $TAG points to $local_tag_commit instead of the published commit ${published_commit}."
+  fi
+  echo -e "${YELLOW}  ! ${PACKAGE_NAME}@${PACKAGE_VERSION} is on npm (${published_commit:0:7}) but its GitHub Release ${TAG} is missing${NC}"
+  echo "  The previous release will be finalized first; rerun ./publish.sh afterwards to release newer commits."
+  expected="finalize ${PACKAGE_NAME}@${PACKAGE_VERSION}"
+  read -r -p "Type '${expected}' to continue: " confirmation ||
+    fail "Interactive confirmation is required."
+  [ "$confirmation" = "$expected" ] || fail "Publish cancelled."
+  if [ -z "${local_tag_commit:-}" ]; then
+    git tag -a "$TAG" -m "${PACKAGE_NAME} ${PACKAGE_VERSION}" "$published_commit"
+  fi
+  git push origin "$TAG"
+  gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+  echo -e "${GREEN}  ✓ Finalized ${TAG}. Rerun ./publish.sh to release the commits after it.${NC}"
+  exit 0
 }
 
 case "${1:-}" in
@@ -119,6 +164,7 @@ TAG="v${PACKAGE_VERSION}"
 BRANCH=$(git branch --show-current)
 CURRENT_COMMIT=$(git rev-parse HEAD)
 BASE_COMMIT=$CURRENT_COMMIT
+BUMP_COMMIT=""
 RELEASE_VERSION=$PACKAGE_VERSION
 NEEDS_BUMP=false
 TAG_COMMIT=""
@@ -176,6 +222,12 @@ else
 fi
 
 if [ "$NEEDS_BUMP" = true ]; then
+  # Only bump past a version whose release is complete; otherwise a rerun after
+  # new commits landed would silently abandon the unfinished tag/release.
+  gh auth status >/dev/null 2>&1 || fail "Authenticate GitHub CLI with: gh auth login"
+  if ! gh release view "$TAG" >/dev/null 2>&1; then
+    finalize_previous_release "$REGISTRY_RESULT"
+  fi
   if [ -z "$RELEASE_REQUEST" ]; then
     SUGGESTED_TYPE=$(suggest_release_type "$REGISTRY_RESULT")
     if ! read -r -p "Release type [patch/minor/major/X.Y.Z] (default: ${SUGGESTED_TYPE}): " RELEASE_REQUEST; then
@@ -264,7 +316,7 @@ if [ "$NEEDS_BUMP" = true ]; then
     rollback_bump
     fail "npm version ${RELEASE_VERSION} failed."
   }
-  BUMPED_FILES=$(git diff --name-only | sort | tr '\n' ' ')
+  BUMPED_FILES=$(git diff --name-only | LC_ALL=C sort | tr '\n' ' ')
   [ "$BUMPED_FILES" = "package-lock.json package.json " ] || {
     rollback_bump
     fail "Version bump touched unexpected files: ${BUMPED_FILES}"
@@ -273,6 +325,7 @@ if [ "$NEEDS_BUMP" = true ]; then
     rollback_bump
     fail "Could not commit the version bump."
   }
+  BUMP_COMMIT=$(git rev-parse HEAD)
   # Plain (non-force) push: rejected if origin/main moved since the last check.
   git push origin HEAD:main || {
     rollback_bump
