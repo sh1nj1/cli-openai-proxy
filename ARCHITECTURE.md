@@ -45,6 +45,12 @@ src/
 │   ├── provisioner-client.ts    # platform IPC adapter boundary
 │   └── linux-user-provisioner.ts # useradd, mapping, systemd socket lifecycle
 │   └── preflight.ts            # shared startup/setup Claude checks (non-fatal)
+├── tunnel/               # Reverse tunnel: proxy dials Collavre (docs/reverse-tunnel.md)
+│   ├── client.ts               # register, long-poll loop, backoff, concurrency, event upload
+│   ├── job-runner.ts           # replays a relayed request on loopback, streams ordered events
+│   ├── path-policy.ts          # default-deny route allowlist (admin routes switchable)
+│   ├── credential-store.ts     # 0600 credential file bound to one Collavre URL
+│   └── config.ts               # COLLAVRE_URL / TUNNEL_* parsing, https enforcement
 ├── usage/
 │   ├── tracker.ts              # per-request records + summary; ~/.cli-openai-proxy/
 │   └── run-usage.ts            # extracts billable usage from CLI results

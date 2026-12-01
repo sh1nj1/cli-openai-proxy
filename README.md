@@ -173,6 +173,22 @@ agent can point at a different CLI while sharing one proxy. Because the CLIs are
 agentic, a Collavre agent gets real tool use rather than plain completions. Full
 walkthrough: [docs/paperclip-adapters.md](docs/paperclip-adapters.md#collavre-integration-no-collavre-code-changes).
 
+### Behind a firewall: reverse tunnel
+
+If Collavre cannot reach the proxy (for example Collavre runs in the cloud and
+the proxy on an office network that allows no inbound connections), let the
+proxy dial out instead:
+
+```bash
+COLLAVRE_URL=https://collavre.example.com \
+COLLAVRE_REGISTRATION_TOKEN=<one-time token from Collavre> \
+cli-openai-proxy
+```
+
+The proxy long-polls Collavre over HTTPS for requests and uploads the results;
+no inbound port is opened. See [docs/reverse-tunnel.md](docs/reverse-tunnel.md)
+for the security trade-offs, settings and wire protocol.
+
 ## Features
 
 - **OpenAI-compatible API** — drop-in for any OpenAI client
@@ -234,6 +250,8 @@ walkthrough: [docs/paperclip-adapters.md](docs/paperclip-adapters.md#collavre-in
 | `PROVISION_WORKSPACE_ROOT` | `~/workspaces` | Parent directory for named agent workspaces in worker mode |
 | `PROVISION_MAX_WORKSPACES_PER_USER` | `32` | Bound named workspaces per user/worker |
 | `USER_WORKER_PROVISIONER_ENDPOINT` | platform default | Provisioner Unix socket or Windows Named Pipe |
+| `COLLAVRE_URL` | *(unset)* | Enables the [reverse tunnel](docs/reverse-tunnel.md) to this Collavre |
+| `COLLAVRE_REGISTRATION_TOKEN` / `COLLAVRE_GATEWAY_TOKEN` | *(unset)* | Tunnel credential: one-time registration token, or a long-lived credential |
 | `TIMEOUT` | `0` (none) | Per-request ceiling in ms |
 | `DEBUG` | *(unset)* | Verbose logging |
 
@@ -603,6 +621,7 @@ src/
 ├── cli/              # CLI presence checks
 ├── isolation/        # User identity, IPC proxy, OS provisioner adapters
 ├── server/           # Express server, routes, proxy auth
+├── tunnel/           # Reverse tunnel: outbound long-poll relay to Collavre
 ├── usage/            # Token tracking and analytics
 └── types/            # TypeScript type definitions
 ```
@@ -616,8 +635,11 @@ src/
 - The opt-in tool trace (`x_cli_events`) caps each input/output at 4 KB (UTF-8 bytes) and
   rewrites the proxy user's home directory to `~`. Otherwise it returns what the
   tools read, which a caller could already get by asking for it in the answer
-- Proxy access keys and user-identity secrets are captured before startup
-  preflight and removed from every CLI subprocess environment
+- Proxy access keys, user-identity secrets and reverse-tunnel credentials are
+  captured before startup preflight and removed from every CLI subprocess
+  environment
+- The reverse tunnel only dials out, relays a fixed route allowlist to the
+  loopback listener, and can refuse the admin routes (`TUNNEL_ALLOW_ADMIN=false`)
 - Per-user mode never trusts the OpenAI `user` field, and never falls back to a
   shared account when identity, provisioning, or worker connection fails
 - Codex provisioning forwards an API key to `codex login` over stdin; the CLI

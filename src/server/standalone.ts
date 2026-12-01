@@ -16,6 +16,7 @@ import { defaultModelForHost } from "../adapter/paperclip-registry.js";
 import { userWorkerModeEnabled } from "../config.js";
 import { createPlatformProvisioner } from "../isolation/provisioner-client.js";
 import { UserWorkerProxy } from "../isolation/worker-proxy.js";
+import { captureTunnelSecrets, startTunnelFromEnv, type TunnelClient } from "../tunnel/index.js";
 
 const DEFAULT_PORT = 3456;
 
@@ -37,6 +38,7 @@ async function main(): Promise<void> {
   // createApp re-initializes from the in-memory capture when the listener starts.
   const perUserWorkers = userWorkerModeEnabled();
   const security = initializeGatewaySecurity(perUserWorkers);
+  const tunnelSecrets = captureTunnelSecrets();
 
   // Preflight. Claude CLI / auth are non-fatal: the proxy also serves
   // non-Claude adapter models (e.g. paperclip/codex_local),
@@ -72,6 +74,7 @@ async function main(): Promise<void> {
   console.log("    --no-session-persistence --dangerously-skip-permissions");
 
   // Start server
+  let tunnel: TunnelClient | null = null;
   try {
     const userWorkerProxy = perUserWorkers
       ? new UserWorkerProxy(createPlatformProvisioner())
@@ -85,6 +88,13 @@ async function main(): Promise<void> {
     console.log(`  GET  ${baseUrl}/v1/usage/recent`);
     console.log(`  GET  ${baseUrl}/health`);
     if (security.admin.enabled) console.log(`  GET  ${baseUrl}/auth`);
+
+    tunnel = await startTunnelFromEnv({ env: process.env, secrets: tunnelSecrets, host, port });
+    if (tunnel) {
+      console.log("\n[Reverse Tunnel]");
+      console.log(`  Collavre:  ${process.env.COLLAVRE_URL}`);
+      console.log("  Outbound only; no inbound port is required for Collavre.");
+    }
 
     console.log("\n[Test]");
     console.log(`  curl -s ${baseUrl}/health | jq .`);
@@ -106,6 +116,7 @@ async function main(): Promise<void> {
   // Handle graceful shutdown
   const shutdown = async () => {
     console.log("\nShutting down...");
+    await tunnel?.stop();
     await stopServer();
     process.exit(0);
   };
