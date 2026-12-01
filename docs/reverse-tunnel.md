@@ -133,6 +133,23 @@ Chunks are coalesced (≈64 KB or 25 ms); `head`, `end` and `error` flush at
 once. A job ends with exactly one `end` or `error` (`{"type":"error",
 "message":"…"}` — local server unreachable, or the gateway is shutting down).
 
+**Heartbeat.** While a job has nothing to upload — the CLI has not sent
+response headers yet, or the stream is silent between chunks — the proxy posts
+an empty batch, `{"events": []}`, every 10 s of upload inactivity. Collavre
+answers it like any other batch: `2xx` keeps the job alive (and should renew
+its lease), `410`/`404` cancels it. This is how a cancel reaches a job that
+produces no output; without it the CLI run and its concurrency slot would stay
+busy until the run ended on its own. A failed heartbeat is not fatal — the next
+one is tried — only a real batch that exhausts its retries abandons the job.
+
+**Shutdown.** On `SIGTERM`/`SIGINT` the proxy has a 5 s grace period. It aborts
+every in-flight upload and retry backoff, then sends each job's
+*unacknowledged* events — from the first seq Collavre has not confirmed through
+the terminal `end`/`error` — as one final batch. The terminal event is never
+queued behind a slow retry, and the final batch may repeat seqs Collavre has
+already stored (dedupe by `seq`, as for retries). Uploads still running when
+the grace period ends are aborted.
+
 Responses:
 
 - `2xx` — continue
@@ -148,5 +165,13 @@ Responses:
   proxy restarted mid-poll) must be re-queued if no `head`/`error` event arrives
   within a lease window. The proxy ignores a redelivered id it is still running.
 - **Idempotent events.** Retried batches may repeat `seq` values.
+- **Jobs that never finish.** The proxy can die without sending a terminal
+  event (kill -9, host loss, network down past the grace period). Collavre must
+  fail a job whose last event or heartbeat is older than a liveness window
+  (recommended: 3 × the 10 s heartbeat, i.e. 30 s) and report it to the caller
+  as a gateway error. It must **not** re-queue a job that already received
+  `head` or any chunk: the CLI run may have had side effects, and the caller
+  has already seen partial output. A job that got no event at all may be
+  re-queued (see Leases). Events arriving after the job was failed get `410`.
 - **Timeouts.** A job with no gateway connected should fail after a bounded
   wait rather than queue forever.

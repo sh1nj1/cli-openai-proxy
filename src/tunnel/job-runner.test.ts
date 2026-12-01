@@ -18,7 +18,7 @@ function recorder(result: (events: TunnelEvent[]) => "ok" | "cancelled" | Error 
     get batches() {
       return batches;
     },
-    post: async (_id: string, batch: TunnelEvent[]) => {
+    post: async (_id: string, batch: TunnelEvent[], _signal?: AbortSignal) => {
       batches += 1;
       const r = result(batch);
       if (r instanceof Error) throw r;
@@ -278,6 +278,156 @@ describe("runJob", () => {
   });
 });
 
+describe("runJob: silent jobs and shutdown drain", () => {
+  const base = "http://127.0.0.1:9";
+  /** A local request that never answers until it is aborted. */
+  const hangingFetch = (seen: { aborted?: boolean }) =>
+    ((_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          seen.aborted = true;
+          reject(new Error("aborted"));
+        });
+      })) as typeof fetch;
+
+  it("delivers a cancel to a job still waiting for response headers via heartbeat", async () => {
+    const seen: { aborted?: boolean } = {};
+    const rec = recorder((batch) => (batch.length === 0 ? "cancelled" : "ok"));
+    const outcome = await runJob(
+      { id: "h1", method: "POST", path: "/v1/chat/completions", body_base64: "" },
+      { localBase: base, allowAdmin: false, postEvents: rec.post, fetchImpl: hangingFetch(seen), heartbeatIntervalMs: 5 },
+    );
+    assert.equal(outcome, "cancelled");
+    assert.equal(seen.aborted, true);
+    assert.deepEqual(rec.events, []);
+  });
+
+  it("delivers a cancel to a stream that stops producing output", async () => {
+    let streamCancelled = false;
+    const fetchImpl = (async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("first"));
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    let sawChunk = false;
+    const rec = recorder((batch) => {
+      if (batch.some((e) => e.type === "chunk")) sawChunk = true;
+      return batch.length === 0 && sawChunk ? "cancelled" : "ok";
+    });
+    const outcome = await runJob(
+      { id: "h2", method: "GET", path: "/health" },
+      { localBase: base, allowAdmin: false, postEvents: rec.post, fetchImpl, flushIntervalMs: 1, heartbeatIntervalMs: 5 },
+    );
+    assert.equal(outcome, "cancelled");
+    assert.equal(streamCancelled, true);
+  });
+
+  it("keeps running when a heartbeat upload fails", async () => {
+    const fetchImpl = (async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      return new Response("ok", { status: 200 });
+    }) as typeof fetch;
+    let beats = 0;
+    const rec = recorder((batch) => (batch.length === 0 ? (beats++, new Error("network")) : "ok"));
+    const outcome = await runJob(
+      { id: "h3", method: "GET", path: "/health" },
+      { localBase: base, allowAdmin: false, postEvents: rec.post, fetchImpl, heartbeatIntervalMs: 5 },
+    );
+    assert.equal(outcome, "completed");
+    assert.ok(beats >= 1);
+    assert.equal(decodeChunks(rec.events), "ok");
+  });
+
+  it("sends the terminal error without waiting behind a stuck upload on shutdown", async () => {
+    const shutdown = new AbortController();
+    const batches: TunnelEvent[][] = [];
+    const post = async (_id: string, batch: TunnelEvent[], signal?: AbortSignal) => {
+      batches.push(batch);
+      if (batches.length === 1) {
+        // The head upload hangs (retrying) until the drain aborts it.
+        setTimeout(() => shutdown.abort(), 5);
+        await new Promise<void>((_r, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+      }
+      return "ok" as const;
+    };
+    const started = Date.now();
+    const outcome = await runJob(
+      { id: "d1", method: "GET", path: "/health/ready" },
+      { localBase: drainLocal.url, allowAdmin: false, postEvents: post, signal: shutdown.signal, flushIntervalMs: 1 },
+    );
+    assert.equal(outcome, "cancelled");
+    assert.ok(Date.now() - started < 1000);
+    const final = batches.at(-1) as TunnelEvent[];
+    // The final batch restarts at the first unacknowledged seq, so nothing is lost.
+    assert.equal(final[0].seq, 0);
+    assert.equal(final[0].type, "head");
+    assert.deepEqual(final.map((e) => e.seq), final.map((_, i) => i));
+    assert.deepEqual(final.at(-1), { seq: final.length - 1, type: "error", message: "gateway shutting down" });
+  });
+
+  it("resends an unacknowledged end when shutdown interrupts its upload", async () => {
+    const shutdown = new AbortController();
+    const batches: TunnelEvent[][] = [];
+    const post = async (_id: string, batch: TunnelEvent[], signal?: AbortSignal) => {
+      batches.push(batch);
+      if (batch.some((e) => e.type === "end") && batches.length < 10 && !shutdown.signal.aborted) {
+        shutdown.abort();
+        if (signal?.aborted) throw new Error("aborted");
+      }
+      return "ok" as const;
+    };
+    const outcome = await runJob(
+      { id: "d2", method: "GET", path: "/health" },
+      { localBase: drainLocal.url, allowAdmin: false, postEvents: post, signal: shutdown.signal, flushIntervalMs: 1 },
+    );
+    assert.equal(outcome, "completed");
+    // The interrupted batch is resent as-is (Collavre dedups by seq).
+    assert.equal(batches.at(-1)?.at(-1)?.type, "end");
+    assert.deepEqual(batches.at(-1), batches.at(-2));
+  });
+
+  it("reports the final upload's verdict after shutdown", async () => {
+    const shutdown = new AbortController();
+    shutdown.abort();
+    const cancelled = recorder(() => "cancelled");
+    assert.equal(
+      await runJob(
+        { id: "d3", method: "GET", path: "/health" },
+        { localBase: base, allowAdmin: false, postEvents: cancelled.post, signal: shutdown.signal },
+      ),
+      "cancelled",
+    );
+    const drain = new AbortController();
+    drain.abort();
+    const failing = async (_id: string, _batch: TunnelEvent[], signal?: AbortSignal) => {
+      if (signal?.aborted) throw new Error("grace period over");
+      return "ok" as const;
+    };
+    assert.equal(
+      await runJob(
+        { id: "d4", method: "GET", path: "/health" },
+        { localBase: base, allowAdmin: false, postEvents: failing, signal: shutdown.signal, drainSignal: drain.signal },
+      ),
+      "failed",
+    );
+  });
+
+  let drainLocal: Awaited<ReturnType<typeof listen>>;
+  before(async () => {
+    drainLocal = await listen(localApp());
+  });
+  after(async () => {
+    await drainLocal.close();
+  });
+});
+
 describe("EventSink", () => {
   it("applies backpressure until the backlog drains and ignores pushes after stop", async () => {
     const posted: TunnelEvent[][] = [];
@@ -327,5 +477,59 @@ describe("EventSink", () => {
     sink.push({ type: "chunk", data_base64: "AA" });
     await sink.close();
     assert.equal(posted.length, 1);
+  });
+
+  it("sends heartbeats only while idle and stops them on close", async () => {
+    const posted: TunnelEvent[][] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sink = new EventSink(
+      "j",
+      async (_id, batch) => {
+        posted.push(batch);
+        if (batch.length > 0) await gate;
+        return "ok";
+      },
+      () => undefined,
+      1000,
+      1_000_000,
+      5,
+    );
+    // A buffered chunk and then an in-flight upload both suppress heartbeats.
+    sink.push({ type: "chunk", data_base64: "AA" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(posted.length, 0);
+    sink.flush();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(posted.length, 1);
+    release();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(posted.slice(1).every((b) => b.length === 0) && posted.length > 1);
+    await sink.close();
+    const count = posted.length;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(posted.length, count);
+  });
+
+  it("drain is idempotent and keeps later events for the final batch", async () => {
+    const posted: TunnelEvent[][] = [];
+    const sink = new EventSink(
+      "j",
+      async (_id, batch) => {
+        posted.push(batch);
+        return "ok";
+      },
+      () => undefined,
+      1000,
+      1_000_000,
+    );
+    sink.push({ type: "chunk", data_base64: "AA" });
+    sink.drain();
+    sink.drain();
+    assert.equal(sink.draining, true);
+    sink.push({ type: "error", message: "bye" });
+    await sink.backpressure();
+    await sink.close();
+    assert.deepEqual(posted, [[{ seq: 0, type: "chunk", data_base64: "AA" }, { seq: 1, type: "error", message: "bye" }]]);
   });
 });

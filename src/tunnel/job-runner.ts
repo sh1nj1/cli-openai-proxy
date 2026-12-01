@@ -28,7 +28,12 @@ export type UnsequencedEvent = Unsequenced<TunnelEvent>;
 
 /** "cancelled" = Collavre no longer wants this job (client gone, timed out). */
 export type PostResult = "ok" | "cancelled";
-export type PostEvents = (jobId: string, events: TunnelEvent[]) => Promise<PostResult>;
+/**
+ * Uploads a batch. An empty batch is a heartbeat: it renews the job's lease and
+ * lets Collavre answer 410 even while the job produces no output. The signal
+ * bounds the whole upload, retries included.
+ */
+export type PostEvents = (jobId: string, events: TunnelEvent[], signal?: AbortSignal) => Promise<PostResult>;
 
 export type JobOutcome = "completed" | "rejected" | "cancelled" | "failed";
 
@@ -38,11 +43,21 @@ export interface JobRunnerOptions {
   postEvents: PostEvents;
   /** Aborted when the proxy shuts down. */
   signal?: AbortSignal;
+  /**
+   * Bounds the final upload after shutdown (the stop() grace period). Without
+   * it the final upload gets DEFAULT_DRAIN_MS.
+   */
+  drainSignal?: AbortSignal;
   fetchImpl?: typeof fetch;
   flushIntervalMs?: number;
   maxBatchBytes?: number;
+  /** Idle time after which an empty heartbeat batch is sent. */
+  heartbeatIntervalMs?: number;
   log?: (message: string) => void;
 }
+
+export const DEFAULT_HEARTBEAT_MS = 10_000;
+const DEFAULT_DRAIN_MS = 5_000;
 
 const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -90,14 +105,30 @@ export function sanitizeResponseHeaders(headers: Headers): Record<string, string
  * Orders and batches a job's events. Uploads are strictly sequential so the
  * server can append by seq; chunks coalesce up to maxBatchBytes or
  * flushIntervalMs, while head/end/error flush immediately.
+ *
+ * While nothing is being uploaded, an empty heartbeat batch goes out every
+ * heartbeatMs so a cancel (410) reaches a job that is silent — waiting for
+ * response headers or between stream chunks.
+ *
+ * drain() (shutdown) abandons the regular upload chain — its retries could
+ * outlast the grace period — and close() then sends every event Collavre has
+ * not acknowledged as one final batch, bounded by the drain signal. The
+ * terminal event is therefore never queued behind a slow retry, and seq order
+ * is preserved because the final batch starts at the first unacknowledged seq.
  */
 export class EventSink {
   private seq = 0;
   private pending: TunnelEvent[] = [];
   private pendingBytes = 0;
   private unsentBytes = 0;
+  /** Every pushed event not yet acknowledged, in seq order. */
+  private unacked: TunnelEvent[] = [];
   private chain: Promise<void> = Promise.resolve();
+  private inFlight = 0;
+  private lastActivity = Date.now();
   private timer: NodeJS.Timeout | null = null;
+  private heartbeat: NodeJS.Timeout | null = null;
+  private readonly uploads = new AbortController();
   private stopped = false;
   /** Set once Collavre cancels the job or an upload ultimately fails. */
   stopReason: "cancelled" | "failed" | null = null;
@@ -108,11 +139,23 @@ export class EventSink {
     private readonly onStop: () => void,
     private readonly flushIntervalMs: number,
     private readonly maxBatchBytes: number,
-  ) {}
+    heartbeatMs = 0,
+  ) {
+    if (heartbeatMs > 0) {
+      this.heartbeat = setInterval(() => this.beat(heartbeatMs), heartbeatMs);
+      this.heartbeat.unref();
+    }
+  }
+
+  get draining(): boolean {
+    return this.uploads.signal.aborted;
+  }
 
   push(event: UnsequencedEvent): void {
     if (this.stopped) return;
     const sequenced = { ...event, seq: this.seq++ } as TunnelEvent;
+    this.unacked.push(sequenced);
+    if (this.draining) return;
     const size = event.type === "chunk" ? event.data_base64.length : 64;
     this.pending.push(sequenced);
     this.pendingBytes += size;
@@ -130,37 +173,93 @@ export class EventSink {
   }
 
   flush(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    if (this.pending.length === 0) return;
+    this.clearFlushTimer();
+    if (this.pending.length === 0 || this.draining) return;
     const batch = this.pending;
     const batchBytes = this.pendingBytes;
     this.pending = [];
     this.pendingBytes = 0;
+    this.enqueue(batch, () => {
+      this.unsentBytes -= batchBytes;
+    });
+  }
+
+  /** Shutdown: cut the regular upload chain short; close() sends the rest. */
+  drain(): void {
+    if (this.draining) return;
+    this.clearFlushTimer();
+    this.pending = [];
+    this.pendingBytes = 0;
+    this.unsentBytes = 0;
+    this.uploads.abort();
+  }
+
+  async close(drainSignal?: AbortSignal): Promise<void> {
+    this.flush();
+    await this.chain;
+    this.stopHeartbeat();
+    if (!this.draining || this.stopped || this.unacked.length === 0) return;
+    const finalBatch = this.unacked;
+    this.unacked = [];
+    try {
+      const result = await this.postEvents(this.jobId, finalBatch, drainSignal ?? AbortSignal.timeout(DEFAULT_DRAIN_MS));
+      if (result === "cancelled") this.markStopped("cancelled");
+    } catch {
+      this.markStopped("failed");
+    }
+  }
+
+  private enqueue(batch: TunnelEvent[], settled: () => void = () => undefined): void {
     this.chain = this.chain.then(async () => {
-      if (this.stopped) return;
+      if (this.stopped || this.draining) return settled();
+      this.inFlight += 1;
       try {
-        const result = await this.postEvents(this.jobId, batch);
+        const result = await this.postEvents(this.jobId, batch, this.uploads.signal);
+        // Uploads are sequential, so an acknowledged batch is the unacked head.
+        if (!this.draining) this.unacked.splice(0, batch.length);
         if (result === "cancelled") this.stop("cancelled");
       } catch {
-        this.stop("failed");
+        // A drain-aborted upload is not a failure: close() resends its events.
+        // A failed heartbeat is not fatal either; the next one may get through.
+        if (!this.draining && batch.length > 0) this.stop("failed");
       } finally {
-        this.unsentBytes -= batchBytes;
+        this.inFlight -= 1;
+        this.lastActivity = Date.now();
+        settled();
       }
     });
   }
 
-  async close(): Promise<void> {
-    this.flush();
-    await this.chain;
+  private beat(heartbeatMs: number): void {
+    if (this.stopped || this.draining || this.inFlight > 0 || this.pending.length > 0) return;
+    if (Date.now() - this.lastActivity < heartbeatMs) return;
+    this.lastActivity = Date.now();
+    this.enqueue([]);
+  }
+
+  private clearFlushTimer(): void {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) {
+      clearInterval(this.heartbeat);
+      this.heartbeat = null;
+    }
+  }
+
+  private markStopped(reason: "cancelled" | "failed"): void {
+    this.stopped = true;
+    this.stopReason = reason;
+    this.stopHeartbeat();
   }
 
   private stop(reason: "cancelled" | "failed"): void {
     if (this.stopped) return;
-    this.stopped = true;
-    this.stopReason = reason;
+    this.markStopped(reason);
     this.onStop();
   }
 }
@@ -173,26 +272,38 @@ function errorBody(code: string, message: string): Buffer {
 export async function runJob(job: TunnelJob, options: JobRunnerOptions): Promise<JobOutcome> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const local = new AbortController();
-  const onShutdown = () => local.abort();
-  options.signal?.addEventListener("abort", onShutdown, { once: true });
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  // Cancel the body reader too: a pending read() must end even if the fetch
+  // implementation does not tie the body stream to the abort signal.
+  const abortSource = () => {
+    local.abort();
+    void reader?.cancel().catch(() => undefined);
+  };
   const sink = new EventSink(
     job.id,
     options.postEvents,
-    () => local.abort(),
+    abortSource,
     options.flushIntervalMs ?? 25,
     options.maxBatchBytes ?? 64 * 1024,
+    options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS,
   );
+  const close = () => sink.close(options.drainSignal);
+  const onShutdown = () => {
+    sink.drain();
+    abortSource();
+  };
+  options.signal?.addEventListener("abort", onShutdown, { once: true });
   const method = job.method.toUpperCase();
 
   try {
-    if (options.signal?.aborted) local.abort();
+    if (options.signal?.aborted) onShutdown();
     const decision = checkJobTarget(method, job.path, options.allowAdmin);
     if (!decision.allowed) {
       options.log?.(`[tunnel] rejected job ${job.id}: ${decision.reason}`);
       sink.push({ type: "head", status: 403, headers: { "content-type": "application/json" } });
       sink.push({ type: "chunk", data_base64: errorBody("tunnel_route_forbidden", decision.reason).toString("base64") });
       sink.push({ type: "end" });
-      await sink.close();
+      await close();
       return sink.stopReason ?? "rejected";
     }
 
@@ -207,12 +318,12 @@ export async function runJob(job: TunnelJob, options: JobRunnerOptions): Promise
         signal: local.signal,
       });
     } catch (err) {
-      return await finishWithError(sink, options, err);
+      return await finishWithError(sink, options, close, err);
     }
 
     sink.push({ type: "head", status: response.status, headers: sanitizeResponseHeaders(response.headers) });
     if (response.body) {
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
       try {
         for (;;) {
           const { done, value } = await reader.read();
@@ -224,32 +335,37 @@ export async function runJob(job: TunnelJob, options: JobRunnerOptions): Promise
           if (sink.stopReason) break;
         }
       } catch (err) {
-        return await finishWithError(sink, options, err);
+        return await finishWithError(sink, options, close, err);
       } finally {
         await reader.cancel().catch(() => undefined);
       }
     }
     if (sink.stopReason) {
-      await sink.close();
+      await close();
       return sink.stopReason;
     }
     sink.push({ type: "end" });
-    await sink.close();
+    await close();
     return sink.stopReason ?? "completed";
   } finally {
     options.signal?.removeEventListener("abort", onShutdown);
   }
 }
 
-async function finishWithError(sink: EventSink, options: JobRunnerOptions, err: unknown): Promise<JobOutcome> {
+async function finishWithError(
+  sink: EventSink,
+  options: JobRunnerOptions,
+  close: () => Promise<void>,
+  err: unknown,
+): Promise<JobOutcome> {
   if (sink.stopReason) {
-    await sink.close();
+    await close();
     return sink.stopReason;
   }
   const message = options.signal?.aborted
     ? "gateway shutting down"
     : `local request failed: ${(err as Error)?.message ?? String(err)}`;
   sink.push({ type: "error", message });
-  await sink.close();
+  await close();
   return sink.stopReason ?? (options.signal?.aborted ? "cancelled" : "failed");
 }

@@ -366,6 +366,68 @@ describe("TunnelClient", () => {
     assert.equal(c.state, "revoked");
   });
 
+  it("cancels a job that has produced no output yet when Collavre answers a heartbeat with 410", async () => {
+    let localAborted = false;
+    const c = client(config({ gatewayToken: "env-token" }), {
+      heartbeatIntervalMs: 5,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).startsWith(local.url)) {
+          // The local CLI run has not sent response headers yet.
+          return new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener("abort", () => {
+              localAborted = true;
+              reject(new Error("aborted"));
+            }),
+          );
+        }
+        return fetch(input, init);
+      }) as typeof fetch,
+    });
+    collavre.eventStatus = (id) => (id === "silent" ? 410 : 200);
+    collavre.enqueue({ id: "silent", method: "GET", path: "/health" });
+    await c.start();
+    await collavre.waitFor(() => (collavre.eventAttempts.get("silent") ?? 0) >= 1 && c.activeJobs === 0);
+    assert.equal(localAborted, true);
+  });
+
+  it("stop() delivers the terminal error even while an earlier upload is in retry backoff", async () => {
+    // The head upload fails once; the retry wait (1s) outlasts the grace period.
+    collavre.eventStatus = (id, attempt) => (id === "retry" && attempt === 1 ? 503 : 200);
+    const c = client(config({ gatewayToken: "env-token" }), { sleep: defaultSleep });
+    collavre.enqueue({ id: "retry", method: "GET", path: "/health/ready" });
+    await c.start();
+    await collavre.waitFor(() => collavre.eventAttempts.get("retry") === 1);
+    const started = Date.now();
+    await c.stop(800);
+    assert.ok(Date.now() - started < 800, "terminal event must not wait for the retry backoff");
+    const events = collavre.events.get("retry") ?? [];
+    assert.equal(events[0]?.seq, 0);
+    assert.equal(events[0]?.type, "head");
+    assert.deepEqual(events.at(-1), { seq: events.length - 1, type: "error", message: "gateway shutting down" });
+  });
+
+  it("stop() aborts a final upload that outlasts the grace period", async () => {
+    let uploadAborted = false;
+    const c = client(config({ gatewayToken: "env-token" }), {
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).endsWith("/events")) {
+          return new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener("abort", () => {
+              uploadAborted = true;
+              reject(new Error("aborted"));
+            }),
+          );
+        }
+        return fetch(input, init);
+      }) as typeof fetch,
+    });
+    collavre.enqueue({ id: "stuck", method: "GET", path: "/health/ready" });
+    await c.start();
+    await collavre.waitFor(() => c.activeJobs === 1);
+    await c.stop(30);
+    await collavre.waitFor(() => uploadAborted && c.activeJobs === 0);
+  });
+
   it("stop() is bounded even if a job never reports back", async () => {
     let release!: () => void;
     const c = client(config({ gatewayToken: "env-token" }), {

@@ -22,6 +22,8 @@ export interface TunnelClientDeps {
   flushIntervalMs?: number;
   /** Attempts per events upload before the job is abandoned. */
   maxUploadAttempts?: number;
+  /** Idle time before a running job sends a heartbeat (tests). */
+  heartbeatIntervalMs?: number;
 }
 
 export type TunnelState = "idle" | "registering" | "connected" | "backoff" | "revoked" | "stopped";
@@ -60,6 +62,8 @@ export class TunnelClient {
   private readonly random: () => number;
   private readonly maxUploadAttempts: number;
   private readonly shutdown = new AbortController();
+  /** Aborted when stop()'s grace period ends: bounds the final uploads. */
+  private readonly drain = new AbortController();
   private readonly active = new Map<string, Promise<void>>();
   private slotWaiter: (() => void) | null = null;
   private credential: string | null = null;
@@ -91,6 +95,8 @@ export class TunnelClient {
   /**
    * Stops polling, aborts in-flight jobs and gives them up to graceMs to tell
    * Collavre they were cut short, so callers fail fast instead of timing out.
+   * Every upload still running when the grace period ends is aborted, so a
+   * retrying upload cannot hold the process past it.
    */
   async stop(graceMs = 5_000): Promise<void> {
     if (this.state !== "revoked") this.state = "stopped";
@@ -98,7 +104,10 @@ export class TunnelClient {
     this.slotWaiter?.();
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, graceMs);
+      timer = setTimeout(() => {
+        this.drain.abort();
+        resolve();
+      }, graceMs);
     });
     await Promise.race([
       Promise.allSettled([this.loop, ...this.active.values()]).then(() => undefined),
@@ -243,10 +252,12 @@ export class TunnelClient {
     const run = runJob(job, {
       localBase: this.deps.localBase,
       allowAdmin: this.config.allowAdmin,
-      postEvents: (id, events) => this.postEvents(id, events),
+      postEvents: (id, events, signal) => this.postEvents(id, events, signal),
       signal: this.shutdown.signal,
+      drainSignal: this.drain.signal,
       fetchImpl: this.fetchImpl,
       flushIntervalMs: this.deps.flushIntervalMs,
+      heartbeatIntervalMs: this.deps.heartbeatIntervalMs,
       log: this.log,
     }).then(
       (outcome) => {
@@ -272,17 +283,20 @@ export class TunnelClient {
 
   /**
    * Uploads a batch of events, retrying transient failures. Events carry a seq,
-   * so a retried batch the server already stored is deduplicated there.
+   * so a retried batch the server already stored is deduplicated there. The
+   * signal cuts the attempt in flight and any retry wait short.
    */
-  private async postEvents(jobId: string, events: TunnelEvent[]): Promise<PostResult> {
+  private async postEvents(jobId: string, events: TunnelEvent[], signal?: AbortSignal): Promise<PostResult> {
+    const bound = signal ?? new AbortController().signal;
     let lastError = "";
     for (let attempt = 1; attempt <= this.maxUploadAttempts; attempt++) {
+      if (bound.aborted) throw new Error(`event upload for job ${jobId} aborted`);
       try {
         const response = await this.fetchImpl(this.url(`/gateway_tunnel/jobs/${encodeURIComponent(jobId)}/events`), {
           method: "POST",
           headers: this.headers({ "Content-Type": "application/json" }),
           body: JSON.stringify({ events }),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.any([bound, AbortSignal.timeout(30_000)]),
         });
         if (response.ok) return "ok";
         // 410: Collavre dropped the job (caller left, job timed out).
@@ -298,7 +312,7 @@ export class TunnelClient {
         lastError = (err as Error).message;
       }
       if (attempt < this.maxUploadAttempts) {
-        await this.sleep(Math.min(BACKOFF_BASE_MS * 2 ** (attempt - 1), 8_000), new AbortController().signal);
+        await this.sleep(Math.min(BACKOFF_BASE_MS * 2 ** (attempt - 1), 8_000), bound);
       }
     }
     throw new Error(`event upload for job ${jobId} failed: ${lastError}`);
