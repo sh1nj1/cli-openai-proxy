@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# Publish the version already committed to main.
-# Run: ./publish.sh
+# Publish cli-openai-proxy from main.
+#
+#   ./publish.sh                 # publish/resume package.json's version; if that
+#                                # version is already released from an older commit,
+#                                # ask for a bump (default suggested from commits)
+#   ./publish.sh patch|minor|major
+#   ./publish.sh 1.2.3           # bump to this exact version, then publish
+#
+# A bump is committed as "chore(release): X.Y.Z" and pushed to origin/main only
+# after every check passes and the release is confirmed, so cancelling or failing
+# earlier leaves the repository untouched.
 
 set -Eeuo pipefail
 
@@ -42,6 +51,59 @@ verify_remote_main_unchanged() {
     fail "origin/main changed while waiting for confirmation."
 }
 
+usage() {
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# Prints the next version for a release type, or validates an explicit version
+# as strictly greater than the current one. Pre-release versions are rejected.
+compute_release_version() {
+  node -e '
+    const [current, request] = process.argv.slice(1);
+    const parse = (v) => {
+      const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(v);
+      return m && m.slice(1).map(Number);
+    };
+    const cur = parse(current);
+    if (!cur) { console.error(`Cannot bump non-release version ${current}.`); process.exit(1); }
+    let next;
+    if (request === "major") next = [cur[0] + 1, 0, 0];
+    else if (request === "minor") next = [cur[0], cur[1] + 1, 0];
+    else if (request === "patch") next = [cur[0], cur[1], cur[2] + 1];
+    else {
+      next = parse(request);
+      if (!next) { console.error(`Invalid release type or version: ${request}`); process.exit(1); }
+      const cmp = next.map((n, i) => n - cur[i]).find((d) => d !== 0) ?? 0;
+      if (cmp <= 0) { console.error(`${request} must be greater than ${current}.`); process.exit(1); }
+    }
+    console.log(next.join("."));
+  ' "$1" "$2"
+}
+
+# Conventional-commit hint: breaking -> major (minor while 0.x), feat -> minor,
+# anything else -> patch. Only a default; the operator can override it.
+suggest_release_type() {
+  local since=$1 messages
+  messages=$(git log --format=%B "${since}..HEAD" 2>/dev/null || true)
+  if grep -Eq '^[a-z]+(\([^)]*\))?!:|^BREAKING[ -]CHANGE' <<<"$messages"; then
+    if [ "${PACKAGE_VERSION%%.*}" = "0" ]; then echo minor; else echo major; fi
+  elif grep -Eq '^feat(\([^)]*\))?:' <<<"$messages"; then
+    echo minor
+  else
+    echo patch
+  fi
+}
+
+rollback_bump() {
+  git reset --quiet --hard "$BASE_COMMIT"
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+esac
+[ "$#" -le 1 ] || fail "Usage: ./publish.sh [patch|minor|major|X.Y.Z]"
+RELEASE_REQUEST=${1:-}
+
 for command in git gh node npm; do
   require_command "$command"
 done
@@ -56,6 +118,10 @@ LOCK_VERSION=$(node -p "require('./package-lock.json').version")
 TAG="v${PACKAGE_VERSION}"
 BRANCH=$(git branch --show-current)
 CURRENT_COMMIT=$(git rev-parse HEAD)
+BASE_COMMIT=$CURRENT_COMMIT
+RELEASE_VERSION=$PACKAGE_VERSION
+NEEDS_BUMP=false
+TAG_COMMIT=""
 TAG_EXISTS=false
 PUBLISHED=false
 RELEASE_EXISTS=false
@@ -75,9 +141,7 @@ git fetch --quiet origin main --tags
   fail "Local main must exactly match origin/main."
 if git show-ref --verify --quiet "refs/tags/$TAG"; then
   TAG_COMMIT=$(git rev-list -n 1 "$TAG")
-  [ "$TAG_COMMIT" = "$CURRENT_COMMIT" ] ||
-    fail "Git tag $TAG points to $TAG_COMMIT instead of the current commit."
-  TAG_EXISTS=true
+  [ "$TAG_COMMIT" != "$CURRENT_COMMIT" ] || TAG_EXISTS=true
 fi
 echo -e "${GREEN}  ✓ main is clean and matches origin/main${NC}"
 
@@ -94,17 +158,51 @@ trap - EXIT
 if [ "$REGISTRY_STATUS" -eq 0 ]; then
   [ -n "$REGISTRY_RESULT" ] ||
     fail "${PACKAGE_NAME}@${PACKAGE_VERSION} is published without verifiable gitHead metadata."
-  [ "$REGISTRY_RESULT" = "$CURRENT_COMMIT" ] ||
-    fail "${PACKAGE_NAME}@${PACKAGE_VERSION} was published from a different commit ($REGISTRY_RESULT)."
-  PUBLISHED=true
-  echo -e "${GREEN}  ✓ npm package already matches this commit; missing release steps can resume${NC}"
+  if [ "$REGISTRY_RESULT" = "$CURRENT_COMMIT" ]; then
+    PUBLISHED=true
+    echo -e "${GREEN}  ✓ npm package already matches this commit; missing release steps can resume${NC}"
+  else
+    # This version shipped from an older commit; release the new commits under a new version.
+    NEEDS_BUMP=true
+    echo -e "${GREEN}  ✓ ${PACKAGE_NAME}@${PACKAGE_VERSION} was released from ${REGISTRY_RESULT:0:7}; a version bump is required${NC}"
+  fi
 else
   if [[ "$REGISTRY_ERROR" != *"E404"* ]] && [[ "$REGISTRY_ERROR" != *"is not in this registry"* ]]; then
     fail "Could not verify the npm version is unpublished:\n${REGISTRY_ERROR}"
   fi
-  [ "$TAG_EXISTS" = false ] ||
+  [ -z "$TAG_COMMIT" ] ||
     fail "Git tag $TAG exists, but ${PACKAGE_NAME}@${PACKAGE_VERSION} is not published."
   echo -e "${GREEN}  ✓ ${PACKAGE_NAME}@${PACKAGE_VERSION} is available${NC}"
+fi
+
+if [ "$NEEDS_BUMP" = true ]; then
+  if [ -z "$RELEASE_REQUEST" ]; then
+    SUGGESTED_TYPE=$(suggest_release_type "$REGISTRY_RESULT")
+    if ! read -r -p "Release type [patch/minor/major/X.Y.Z] (default: ${SUGGESTED_TYPE}): " RELEASE_REQUEST; then
+      fail "Pass the release type as an argument: ./publish.sh [patch|minor|major|X.Y.Z]"
+    fi
+    RELEASE_REQUEST=${RELEASE_REQUEST:-$SUGGESTED_TYPE}
+  fi
+  RELEASE_VERSION=$(compute_release_version "$PACKAGE_VERSION" "$RELEASE_REQUEST") ||
+    fail "Could not determine the release version."
+  TAG="v${RELEASE_VERSION}"
+  ! git show-ref --verify --quiet "refs/tags/$TAG" ||
+    fail "Git tag $TAG already exists; choose another version."
+  set +e
+  BUMP_REGISTRY_RESULT=$(npm view "${PACKAGE_NAME}@${RELEASE_VERSION}" version 2>&1)
+  BUMP_REGISTRY_STATUS=$?
+  set -e
+  if [ "$BUMP_REGISTRY_STATUS" -eq 0 ]; then
+    fail "${PACKAGE_NAME}@${RELEASE_VERSION} is already published; choose another version."
+  elif [[ "$BUMP_REGISTRY_RESULT" != *"E404"* ]] && [[ "$BUMP_REGISTRY_RESULT" != *"is not in this registry"* ]]; then
+    fail "Could not verify ${PACKAGE_NAME}@${RELEASE_VERSION} is unpublished:\n${BUMP_REGISTRY_RESULT}"
+  fi
+  echo -e "${GREEN}  ✓ will bump ${PACKAGE_VERSION} → ${RELEASE_VERSION}${NC}"
+else
+  [ -z "$TAG_COMMIT" ] || [ "$TAG_EXISTS" = true ] ||
+    fail "Git tag $TAG points to $TAG_COMMIT instead of the current commit."
+  [ -z "$RELEASE_REQUEST" ] ||
+    fail "${PACKAGE_NAME}@${PACKAGE_VERSION} is not released yet; run ./publish.sh without a release type to publish it."
 fi
 
 step 3 "Linting and auditing production dependencies..."
@@ -141,14 +239,17 @@ if [ "$PUBLISHED" = true ] && [ "$TAG_EXISTS" = true ] && [ "$RELEASE_EXISTS" = 
   exit 0
 fi
 echo ""
-echo "  Package:    ${PACKAGE_NAME}@${PACKAGE_VERSION}"
+echo "  Package:    ${PACKAGE_NAME}@${RELEASE_VERSION}"
+if [ "$NEEDS_BUMP" = true ]; then
+  echo "  Bump:       ${PACKAGE_VERSION} → ${RELEASE_VERSION} (commit pushed to origin/main)"
+fi
 echo "  Git tag:    ${TAG}"
 echo "  Repository: ${REPOSITORY_URL}"
 echo ""
 if [ "$PUBLISHED" = true ]; then
-  EXPECTED_CONFIRMATION="finalize ${PACKAGE_NAME}@${PACKAGE_VERSION}"
+  EXPECTED_CONFIRMATION="finalize ${PACKAGE_NAME}@${RELEASE_VERSION}"
 else
-  EXPECTED_CONFIRMATION="publish ${PACKAGE_NAME}@${PACKAGE_VERSION}"
+  EXPECTED_CONFIRMATION="publish ${PACKAGE_NAME}@${RELEASE_VERSION}"
 fi
 if ! read -r -p "Type '${EXPECTED_CONFIRMATION}' to continue: " CONFIRMATION; then
   fail "Interactive confirmation is required."
@@ -158,6 +259,29 @@ verify_state_unchanged "while waiting for confirmation"
 verify_remote_main_unchanged
 
 step 8 "Publishing and creating the GitHub release..."
+if [ "$NEEDS_BUMP" = true ]; then
+  npm version "$RELEASE_VERSION" --no-git-tag-version >/dev/null || {
+    rollback_bump
+    fail "npm version ${RELEASE_VERSION} failed."
+  }
+  BUMPED_FILES=$(git diff --name-only | sort | tr '\n' ' ')
+  [ "$BUMPED_FILES" = "package-lock.json package.json " ] || {
+    rollback_bump
+    fail "Version bump touched unexpected files: ${BUMPED_FILES}"
+  }
+  git commit --quiet -m "chore(release): ${RELEASE_VERSION}" -- package.json package-lock.json || {
+    rollback_bump
+    fail "Could not commit the version bump."
+  }
+  # Plain (non-force) push: rejected if origin/main moved since the last check.
+  git push origin HEAD:main || {
+    rollback_bump
+    fail "Could not push the version bump to origin/main; nothing was published. If origin/main already has the bump commit, run 'git pull --ff-only' and rerun ./publish.sh."
+  }
+  CURRENT_COMMIT=$(git rev-parse HEAD)
+  PACKAGE_VERSION=$RELEASE_VERSION
+  echo -e "${GREEN}  ✓ Bumped to ${RELEASE_VERSION} and pushed to origin/main${NC}"
+fi
 if [ "$PUBLISHED" = false ]; then
   if npm publish --access public; then
     PUBLISHED=true

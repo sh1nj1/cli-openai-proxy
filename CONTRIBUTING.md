@@ -60,6 +60,21 @@ curl -N -X POST http://localhost:3456/v1/chat/completions \
   -d '{"model": "paperclip/claude_local", "messages": [{"role": "user", "content": "Hi"}], "stream": true}'
 ```
 
+## Releasing (maintainers)
+
+Run `./publish.sh` from a clean `main` that matches `origin/main`. Do not bump
+versions in feature PRs.
+
+- If `package.json`'s version is already released from an older commit, the
+  script asks for `patch` / `minor` / `major` / `X.Y.Z` (the default is
+  suggested from conventional commits since the last release), or pass it
+  directly: `./publish.sh minor`.
+- After lint, audit, build, tests and the typed confirmation, it commits
+  `chore(release): X.Y.Z`, pushes it to `origin/main`, publishes to npm, and
+  creates the `vX.Y.Z` tag and GitHub Release.
+- If a step fails after the bump was pushed, rerun `./publish.sh` with no
+  argument; it resumes the new version without bumping again.
+
 ## Reporting Issues
 
 Please include:
