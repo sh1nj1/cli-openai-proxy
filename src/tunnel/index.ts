@@ -12,10 +12,12 @@ export interface TunnelSecrets {
 }
 
 /**
- * Removes the registration token from process.env. Must run before anything
+ * Removes the tunnel secrets from process.env. Must run before anything
  * spawns a CLI child (preflight included), like the other proxy-only secrets.
  */
 export function captureTunnelSecrets(): TunnelSecrets {
+  // Taken only to delete it from the env; see PROXY_ONLY_SECRET_VARS.
+  takeProxySecret("COLLAVRE_GATEWAY_TOKEN");
   return { registrationToken: takeProxySecret("COLLAVRE_REGISTRATION_TOKEN") };
 }
 

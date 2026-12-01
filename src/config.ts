@@ -50,6 +50,9 @@ export const PROXY_ONLY_SECRET_VARS = [
   // Reverse-tunnel registration token: whoever holds an unused one can claim
   // this gateway's jobs (other users' prompts), so no CLI child may inherit it.
   "COLLAVRE_REGISTRATION_TOKEN",
+  // Retired tunnel credential: no longer read, but deployments may still carry
+  // it and it still authenticates to Collavre, so keep it out of CLI children.
+  "COLLAVRE_GATEWAY_TOKEN",
 ] as const;
 
 /** What each secret was at boot, so a re-init survives its own removal from the env. */

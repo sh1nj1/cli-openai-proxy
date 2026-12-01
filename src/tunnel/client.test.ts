@@ -611,10 +611,12 @@ describe("prepareTunnelFromEnv / captureTunnelSecrets", () => {
     }
   });
 
-  it("removes the registration token from the environment", () => {
+  it("removes the registration token and the retired gateway token from the environment", () => {
     process.env.COLLAVRE_REGISTRATION_TOKEN = "r";
+    process.env.COLLAVRE_GATEWAY_TOKEN = "legacy";
     assert.deepEqual(captureTunnelSecrets(), { registrationToken: "r" });
     assert.equal(process.env.COLLAVRE_REGISTRATION_TOKEN, undefined);
+    assert.equal(process.env.COLLAVRE_GATEWAY_TOKEN, undefined);
   });
 });
 
