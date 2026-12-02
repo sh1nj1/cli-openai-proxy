@@ -3,7 +3,18 @@
 [![CI](https://github.com/sh1nj1/cli-openai-proxy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sh1nj1/cli-openai-proxy/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/sh1nj1/cli-openai-proxy/branch/main/graph/badge.svg)](https://codecov.io/gh/sh1nj1/cli-openai-proxy)
 
-**One OpenAI-compatible endpoint in front of the agentic coding CLIs you already have installed.**
+**Your coding CLIs, available to remote apps over an OpenAI-compatible API — with outbound-only reverse tunneling and automated gateway setup.**
+
+Run Claude Code and Codex on your own host, even behind a firewall. The proxy
+connects out over HTTPS: no inbound firewall rule, port forwarding, public proxy
+hostname, or separate tunnel service to configure. Install from npm, supply a
+gateway URL and a one-time token, and let a compatible gateway supply the keys
+and provisioning settings. [Start with a reverse tunnel](#reverse-tunnel-quick-start).
+
+**Works beyond Collavre.** Any app can host the documented
+[HTTP relay protocol](docs/reverse-tunnel.md#integrate-your-own-app). Collavre is
+an integration, not a requirement; an ordinary OpenAI endpoint alone does not
+implement the tunnel server.
 
 Claude Code and Codex — the two [Paperclip](https://github.com/paperclipai/paperclip)
 adapters registered here — run behind a single `/v1/chat/completions` endpoint,
@@ -22,6 +33,11 @@ re-authenticate; you can also supply the credential over HTTP through the
 
 ## Why
 
+- **Remote access without inbound ports.** Built-in reverse tunneling carries
+  requests, streamed responses and cancellation over outbound HTTPS. A compatible
+  gateway can supply authentication and provisioning settings at startup, reducing
+  manual host configuration.
+
 - **CLI agents, not just chat models.** These are agentic CLIs — they plan, call
   tools, and write files. This exposes that behind an interface every LLM client
   already speaks, instead of a bespoke integration per CLI.
@@ -35,6 +51,31 @@ re-authenticate; you can also supply the credential over HTTP through the
   proxied through a third-party service.
 
 ## Quick Start
+
+### Reverse tunnel quick start
+
+Use this for a cloud app reaching CLIs on an office or private network. You need
+Node.js 24.11+ and the supported CLIs installed. A compatible gateway must
+implement the [relay contract](docs/reverse-tunnel.md#integrate-your-own-app).
+In Collavre, create a **reverse** agent gateway and copy its one-time token.
+
+```bash
+npm install -g cli-openai-proxy
+COLLAVRE_URL=https://gateway.example.com \
+COLLAVRE_REGISTRATION_TOKEN='YOUR_ONE_TIME_TOKEN' \
+cli-openai-proxy
+```
+
+`COLLAVRE_URL` is the current setting name for **any compatible gateway**, not
+only Collavre. The proxy registers once, stores its credential with mode `0600`,
+and reuses it on restart; subsequent starts need the URL, not the one-time token.
+The gateway's config endpoint can supply completion/admin keys and enable skill
+provisioning automatically. Explicit host settings and additional caller keys
+can change the defaults; per-user worker isolation remains a separate host setup.
+See [setup and security](docs/reverse-tunnel.md#setup). CLI login can be handled
+through the [remote auth API](#remote-cli-auth-provisioning).
+
+### Local or direct access
 
 ```bash
 # Install globally
@@ -173,27 +214,15 @@ agent can point at a different CLI while sharing one proxy. Because the CLIs are
 agentic, a Collavre agent gets real tool use rather than plain completions. Full
 walkthrough: [docs/paperclip-adapters.md](docs/paperclip-adapters.md#collavre-integration-no-collavre-code-changes).
 
-### Behind a firewall: reverse tunnel
-
-If Collavre cannot reach the proxy (for example Collavre runs in the cloud and
-the proxy on an office network that allows no inbound connections), let the
-proxy dial out instead:
-
-```bash
-COLLAVRE_URL=https://collavre.example.com \
-COLLAVRE_REGISTRATION_TOKEN=<one-time token from Collavre> \
-cli-openai-proxy
-```
-
-Those two variables are the whole setup: on start the proxy fetches its
-completion key, admin key and identity secret from Collavre and turns on skill
-provisioning, so `API_KEYS`, `AUTH_ADMIN_KEYS`, `PROVISION_SYNC` and
-`AUTH_TRUST_COMPLETION_CALLERS` need not be set. The proxy long-polls Collavre over HTTPS for requests and uploads the
-results; no inbound port is opened. See [docs/reverse-tunnel.md](docs/reverse-tunnel.md)
-for the security trade-offs, settings and wire protocol.
+For outbound-only access, use the [reverse tunnel quick start](#reverse-tunnel-quick-start).
+The same transport is available to other apps implementing the
+[relay contract](docs/reverse-tunnel.md#integrate-your-own-app).
 
 ## Features
 
+- **Built-in reverse tunnel** — outbound HTTPS, streamed responses, cancellation,
+  one-time registration and gateway-managed startup settings; usable by Collavre
+  or your own compatible relay server
 - **OpenAI-compatible API** — drop-in for any OpenAI client
 - **Any CLI model** — the model part of the id is passed to the CLI verbatim, so
   the proxy keeps no model catalog to fall out of date

@@ -1,25 +1,49 @@
-# Reverse Tunnel (proxy dials Collavre)
+# Reverse Tunnel: outbound-only access for your apps
 
-By default Collavre calls the proxy: the proxy listens, and Collavre needs a
-route **into** the network the proxy runs in. That is often impossible — or a
-policy violation — when the proxy sits on an office network and Collavre runs in
-a cloud (for example AWS ECS).
+Connect a cloud app to coding CLIs on a private network without opening an
+inbound port. The proxy initiates HTTPS connections to a relay server, polls for
+HTTP requests, executes them through its local loopback API, and uploads response
+streams. No port forwarding, public proxy hostname, or separate tunnel service
+is needed. Registration and gateway-supplied settings automate startup.
 
-With the reverse tunnel the direction flips. The proxy opens **outbound** HTTPS
-connections to Collavre, long-polls for work, runs it locally and uploads the
-results. The office network needs no inbound port, no port forward and no public
-tunnel hostname; it only has to allow egress to one Collavre origin.
+Collavre implements this relay contract, but the transport is general-purpose:
+**any app can implement the same endpoints**. The existing `COLLAVRE_URL` and
+`COLLAVRE_REGISTRATION_TOKEN` names apply to other compatible servers too.
+Throughout the protocol below, “Collavre” means the relay server when building
+your own integration. This relays the proxy's allowed HTTP routes; it is not an
+unrestricted TCP tunnel.
 
+```text
+Private network (no inbound access)           Your app / relay server
+cli-openai-proxy  -- outbound HTTPS ------->  /gateway_tunnel/*
+  |                  poll jobs / post events       | job queue
+  v                                                | caller response
+Loopback API -> Claude Code / Codex                 v
+                                              OpenAI client
 ```
- office network (inbound closed)              cloud
-┌───────────────────────────────┐         ┌───────────────────────┐
-│ cli-openai-proxy               │  HTTPS  │ Collavre              │
-│  ├─ TunnelClient ──────────────┼────────▶│  /gateway_tunnel/*    │
-│  │   poll / upload events      │ (out)   │  job queue            │
-│  └─ local HTTP server (loopback)│         └───────────────────────┘
-│      /v1/chat/completions ...  │
-└───────────────────────────────┘
-```
+
+## Integrate your own app
+
+Your app needs a server-side relay, not just an OpenAI client or a gateway URL:
+
+1. Implement registration and credential authentication, a job queue and the
+   polling/events endpoints described in [Wire protocol](#wire-protocol).
+2. Implement `/gateway_tunnel/config` to supply startup keys and provisioning
+   settings. Returning `404` uses host-configured keys instead; the remaining
+   tunnel endpoints are still required.
+3. Translate incoming API calls into HTTP jobs (`method`, allowed `path`,
+   `headers`, `body_base64`). Include the local proxy's completion/admin keys as
+   appropriate: the tunnel credential authenticates the relay connection, not
+   the relayed API call.
+4. Reconstruct HTTP responses from ordered `head`, `chunk`, and terminal events,
+   forwarding SSE chunks as they arrive. Implement deduplication, leases,
+   cancellation and bounded waits as specified below.
+5. Give the operator your HTTPS origin and a one-time registration token. They
+   install the npm package and start it with the two existing environment vars.
+
+The proxy's existing routes and adapters handle the relayed calls unchanged.
+App-specific agents, UI, storage and routing stay on your server. See
+[server requirements](#requirements-on-the-collavre-side) for failure handling.
 
 ## Is it safer?
 
@@ -38,6 +62,11 @@ host. Contain that separately:
 - Revoke the gateway credential in Collavre if the host is retired or suspect.
 
 ## Setup
+
+Install with `npm install -g cli-openai-proxy` (Node.js 24.11+). Install the
+supported CLIs on the host; authenticate them locally or through the remote auth
+API. The steps below use Collavre; another compatible server supplies its own
+registration UI/token and implements the same contract.
 
 1. In Collavre, create an agent gateway in **reverse** mode (leave the keys
    blank to have them generated) and copy its one-time registration token.

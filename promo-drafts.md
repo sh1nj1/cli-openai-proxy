@@ -1,90 +1,57 @@
-# Promotional Drafts — Ready to Post
+# Promotional Drafts — Reverse Tunnel
 
-## Reddit (r/ClaudeAI, r/LocalLLaMA, r/programming)
+Draft copy for sharing after the documentation is published. These drafts do
+not claim competitor feature parity, unlimited CLI usage, or guaranteed savings.
+CLI access remains subject to the provider’s authentication and usage terms.
 
-**Title:** I built a proxy that turns Claude Max into an OpenAI-compatible API — stop paying per-token
+## npm / repository introduction
 
-**Body:**
-If you're paying $200/mo for Claude Max, you already have unlimited Claude access through the CLI. But what if you want to use it with Continue.dev, Cursor, custom apps, or any OpenAI client?
+Run Claude Code and Codex behind an OpenAI-compatible API, even on a private
+network with no inbound ports. Built-in reverse tunneling connects out over
+HTTPS; a compatible gateway supplies keys and provisioning settings at startup.
+Install from npm, provide a gateway URL and a one-time token, and reuse the saved
+credential on later starts.
 
-`cli-openai-proxy` wraps the official Claude Code CLI and exposes it as a standard OpenAI-compatible API on localhost. No OAuth extraction, no private API reverse-engineering — just the CLI you already have, wrapped in a REST endpoint.
+Collavre supports this workflow, and any app can implement the documented HTTP
+relay contract. The existing `COLLAVRE_URL` variable accepts any compatible
+server; a standard OpenAI endpoint alone is not a tunnel server.
 
-**What it does:**
-- OpenAI-compatible `/v1/chat/completions` (streaming + non-streaming)
-- Usage tracking shows exactly how much you're saving vs API pricing
-- Optional API key auth for shared/team deployments
-- Works with any OpenAI SDK (Python, Node, etc.)
+## Community post (Reddit / Hacker News)
 
-**Quick start:**
-```
+**Title:** cli-openai-proxy: connect cloud apps to local coding CLIs without inbound ports
+
+Claude Code and Codex can run on your own host while remote apps call them
+through an OpenAI-compatible API. The proxy initiates the HTTPS connection to
+your relay server, polls for jobs, and uploads streamed responses. No inbound
+firewall rule, port forwarding, public proxy hostname, or separate tunnel service
+is needed.
+
+A compatible gateway can provide completion/admin keys and provisioning settings
+automatically. Registration uses a one-time token; restarts reuse the saved
+credential. Per-user worker isolation is a separate host setup.
+
+```bash
 npm install -g cli-openai-proxy
-cli-openai-proxy &
-curl http://localhost:3456/v1/models
+COLLAVRE_URL=https://gateway.example.com \
+COLLAVRE_REGISTRATION_TOKEN='YOUR_ONE_TIME_TOKEN' \
+cli-openai-proxy
 ```
 
-GitHub: [link]
-npm: `npm install -g cli-openai-proxy`
+You need Node.js 24.11+, supported CLIs installed and authenticated locally or
+through remote auth, and a compatible relay server. Collavre is one integration;
+your app can implement the same registration, config, job queue and event APIs.
+The contract covers streaming, cancellation, authentication and failure handling.
 
----
+- [Source and quick start](https://github.com/sh1nj1/cli-openai-proxy)
+- [Relay contract](https://github.com/sh1nj1/cli-openai-proxy/blob/main/docs/reverse-tunnel.md)
+- [npm package](https://www.npmjs.com/package/cli-openai-proxy)
 
-## Twitter/X Thread
+## Short post (Discord / X)
 
-**Tweet 1:**
-Paying $200/mo for Claude Max? You already have unlimited Claude access.
+Cloud app, local coding CLIs, no inbound ports. cli-openai-proxy exposes Claude
+Code and Codex through an OpenAI-compatible API with built-in outbound HTTPS
+reverse tunneling and gateway-managed startup settings. Works with Collavre or
+any app implementing its documented relay contract.
 
-But only through the CLI. No API. No third-party tools.
-
-I built a proxy that fixes that. One command, full OpenAI-compatible API on localhost.
-
-🧵
-
-**Tweet 2:**
-How it works:
-→ Spawns `claude --print` as a subprocess
-→ Translates to OpenAI format
-→ Exposes /v1/chat/completions
-→ Streaming, usage tracking, optional auth
-
-No OAuth hacks. No private API scraping. Just the official CLI, wrapped in REST.
-
-**Tweet 3:**
-Heavy API users spend $500-2000+/mo on Claude tokens.
-
-Claude Max is $200/mo flat.
-
-This proxy bridges the gap. Use your subscription with Continue, Cursor, custom apps — anything that speaks OpenAI.
-
-npm install -g cli-openai-proxy
-
-**Tweet 4:**
-It even tracks your savings:
-
-GET /v1/usage → shows requests, tokens, estimated API cost saved
-
-After a week of dev work, mine shows $400+ saved. The proxy paid for itself Day 1.
-
-GitHub: [link]
-
----
-
-## Discord (OpenClaw / AI Dev communities)
-
-**Short version:**
-Built `cli-openai-proxy` — turns your Claude Max subscription into an OpenAI-compatible API. One npm install, runs on localhost:3456. Streaming, usage tracking, team auth. Uses the official CLI, no OAuth hacks. `npm i -g cli-openai-proxy`
-
----
-
-## Hacker News
-
-**Title:** Show HN: cli-openai-proxy – Use your $200/mo Claude Max subscription as an OpenAI API
-
-**Text:**
-Claude Max gives you unlimited CLI access for $200/mo. But the CLI is the only way in — no API access for third-party tools.
-
-This proxy wraps `claude --print` (the official CLI) as a standard OpenAI-compatible API server. Point any OpenAI client at localhost:3456 and use your existing subscription.
-
-Key difference from other proxies: we don't extract OAuth tokens or reverse-engineer private APIs. We literally spawn the CLI as a subprocess. When Anthropic blocked OAuth-based harnesses in January, this approach kept working.
-
-Features: streaming, usage/cost tracking, optional API key auth, session management.
-
-GitHub: [link]
+Install: `npm install -g cli-openai-proxy`
+https://github.com/sh1nj1/cli-openai-proxy
