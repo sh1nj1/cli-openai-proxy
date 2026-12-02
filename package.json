@@ -1,7 +1,7 @@
 {
   "name": "cli-openai-proxy",
   "version": "0.3.1",
-  "description": "Run agentic coding CLIs (Claude Code, Codex, Paperclip adapters) behind an OpenAI-compatible API. Use your existing CLI subscription with any OpenAI client.",
+  "description": "OpenAI-compatible API for Claude Code and Codex, with outbound-only reverse tunneling and automated gateway setup for Collavre or any compatible app.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -32,7 +32,11 @@
     "oauth",
     "clawdbot",
     "llm",
-    "ai"
+    "ai",
+    "reverse-tunnel",
+    "outbound-only",
+    "self-hosted",
+    "gateway"
   ],
   "author": "Soonoh Jung",
   "contributors": [
