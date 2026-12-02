@@ -14,13 +14,23 @@ your own integration. This relays the proxy's allowed HTTP routes; it is not an
 unrestricted TCP tunnel.
 
 ```text
-Private network (no inbound access)           Your app / relay server
-cli-openai-proxy  -- outbound HTTPS ------->  /gateway_tunnel/*
-  |                  poll jobs / post events       | job queue
-  v                                                | caller response
-Loopback API -> Claude Code / Codex                 v
-                                              OpenAI client
+ Private network (inbound closed)                               Cloud
+┌──────────────────────────────────────┐                      ┌────────────────────────────────┐
+│ cli-openai-proxy                     │                      │ Your app / relay server        │
+│   TunnelClient                       │── outbound HTTPS ───▶│   /gateway_tunnel/*            │
+│     |                                │  poll / post events  │     |                          │
+│     v                                │                      │     v                          │
+│   Local HTTP API (loopback)          │                      │   Job queue / response stream  │
+│     /v1/chat/completions, ...        │                      │     |                          │
+│     |                                │                      │     v                          │
+│     v                                │                      │   OpenAI client                │
+│   Claude Code / Codex                │                      │                                │
+└──────────────────────────────────────┘                      └────────────────────────────────┘
 ```
+
+The proxy initiates every HTTPS connection across the network boundary. Jobs
+return in long-poll responses; response events are uploaded over outbound POSTs.
+The relay streams each response back to the calling OpenAI client.
 
 ## Integrate your own app
 
