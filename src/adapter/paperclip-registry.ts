@@ -243,14 +243,22 @@ export function resolvePaperclipModel(model: string): ResolvedModel | null {
  * An unresolvable id throws. Any fallback would resurrect the old behavior where a
  * requested model was silently ignored, so an unknown id becomes a 404 the caller sees.
  */
-export function createRunner(model: string): AgentRunner {
+export interface RunnerOptions {
+  /**
+   * Codex Fast mode for this run, from the request's `service_tier`. Undefined
+   * falls back to the provisioned manifest setting. Ignored by other adapters.
+   */
+  codexFastMode?: boolean;
+}
+
+export function createRunner(model: string, options: RunnerOptions = {}): AgentRunner {
   const resolved = resolvePaperclipModel(model);
   if (!resolved) {
     throw new UnknownPaperclipModelError(model, PAPERCLIP_MODEL_IDS);
   }
   const { spec, cliModel } = resolved;
   const baseConfig = spec.adapterType === "codex_local"
-    ? { ...spec.baseConfig, fastMode: getProvisionedRuntimeConfig().codexFastMode }
+    ? { ...spec.baseConfig, fastMode: options.codexFastMode ?? getProvisionedRuntimeConfig().codexFastMode }
     : spec.baseConfig;
   return new PaperclipRunner(spec.execute, baseConfig, {
     model: cliModel,
@@ -268,4 +276,6 @@ export function createRunner(model: string): AgentRunner {
  * `registry.createRunner` directly is not possible; a plain object property
  * can be swapped freely.
  */
-export const runnerFactory = { create: createRunner };
+export const runnerFactory: { create: (model: string, options?: RunnerOptions) => AgentRunner } = {
+  create: createRunner,
+};

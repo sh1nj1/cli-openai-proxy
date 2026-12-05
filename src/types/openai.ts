@@ -31,6 +31,12 @@ export interface OpenAIChatRequest {
   /** OpenAI reasoning control. Only adapters that run a reasoning model act on it. */
   reasoning_effort?: string;
   /**
+   * OpenAI service tier. For `paperclip/codex_local`, "priority" (alias "fast")
+   * requests Codex Fast mode for this run and "default"/"auto" turns it off; an
+   * omitted value falls back to the provisioned manifest setting.
+   */
+  service_tier?: string;
+  /**
    * Proxy extension. "reasoning" surfaces the tool calls/results the CLI already ran
    * as `reasoning_content` (plus structured `x_cli_events`); default "off".
    */

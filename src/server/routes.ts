@@ -59,6 +59,30 @@ class ToolEventNarrator {
 }
 
 /**
+ * `service_tier` values mapped to Codex Fast mode. "priority" is OpenAI's name
+ * for the tier Codex calls "fast"; both are accepted.
+ */
+const SERVICE_TIER_FAST_MODE: Readonly<Record<string, boolean>> = {
+  priority: true,
+  fast: true,
+  default: false,
+  auto: false,
+};
+
+/**
+ * Per-request Codex Fast mode. Undefined (omitted, null, or blank) defers to the
+ * provisioned manifest; anything unrecognized is rejected rather than ignored,
+ * so a caller never silently runs on a tier it did not ask for.
+ */
+export function parseServiceTier(value: unknown): boolean | undefined | "invalid" {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") return "invalid";
+  const tier = value.trim().toLowerCase();
+  if (tier === "") return undefined;
+  return Object.hasOwn(SERVICE_TIER_FAST_MODE, tier) ? SERVICE_TIER_FAST_MODE[tier] : "invalid";
+}
+
+/**
  * Handle POST /v1/chat/completions
  *
  * Main endpoint for chat requests, supports both streaming and non-streaming
@@ -99,6 +123,18 @@ export async function handleChatCompletions(
     }
     const surfaceTools = cliEvents === "reasoning";
 
+    const serviceTier = parseServiceTier(body.service_tier);
+    if (serviceTier === "invalid") {
+      res.status(400).json({
+        error: {
+          message: `service_tier must be one of: ${Object.keys(SERVICE_TIER_FAST_MODE).join(", ")}`,
+          type: "invalid_request_error",
+          code: "invalid_service_tier",
+        },
+      });
+      return;
+    }
+
     // Materialize any image_url parts to local temp files (data URLs) or inline
     // links (http URLs) BEFORE conversion, so every adapter sees them uniformly.
     // cleanup removes the per-request temp files once the response completes.
@@ -106,7 +142,7 @@ export async function handleChatCompletions(
     try {
       // Convert to CLI input format
       const cliInput = openaiToCli({ ...body, messages: preparedMessages });
-      const subprocess = runnerFactory.create(requestedModel);
+      const subprocess = runnerFactory.create(requestedModel, { codexFastMode: serviceTier });
 
       if (stream) {
         await handleStreamingResponse(req, res, subprocess, cliInput, requestId, requestedModel, startTime, cliInput.jsonMode, body.stream_options?.include_usage === true, surfaceTools);

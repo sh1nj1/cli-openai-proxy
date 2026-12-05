@@ -303,6 +303,15 @@ describe("provision sync", () => {
 	await closed;
       }
       assert.deepEqual(captured, [true, false]);
+      // A request's own service_tier wins over the manifest in both directions.
+      captured.length = 0;
+      for (const codexFastMode of [true, false]) {
+	const runner = createRunner("paperclip/codex_local", { codexFastMode });
+	const closed = new Promise<void>((resolve) => runner.once("close", () => resolve()));
+	await runner.start("test", {});
+	await closed;
+      }
+      assert.deepEqual(captured, [true, false]);
       for (const model of ["codex_local", "codex_custom", "claude_local"]) {
 	assert.equal(resolvePaperclipModel(`paperclip/${model}`)!.spec.baseConfig.fastMode, undefined);
       }
