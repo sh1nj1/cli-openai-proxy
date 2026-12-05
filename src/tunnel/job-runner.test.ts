@@ -510,6 +510,32 @@ describe("EventSink", () => {
     assert.equal(posted.length, count);
   });
 
+  it("times the heartbeat from the last settled upload, not a fixed tick", async () => {
+    const posted: Array<{ at: number; size: number }> = [];
+    const started = Date.now();
+    const sink = new EventSink(
+      "j",
+      async (_id, batch) => {
+        posted.push({ at: Date.now() - started, size: batch.length });
+        return "ok";
+      },
+      () => undefined,
+      1,
+      1_000_000,
+      100,
+    );
+    // An upload 60 ms in moves the next heartbeat to ~160 ms. A fixed 100 ms
+    // tick would skip at 100 ms (too recent) and only beat at ~200 ms.
+    await new Promise((r) => setTimeout(r, 60));
+    sink.push({ type: "chunk", data_base64: "AA" });
+    await new Promise((r) => setTimeout(r, 140));
+    await sink.close();
+    const beats = posted.filter((p) => p.size === 0);
+    assert.equal(posted[0]?.size, 1);
+    assert.equal(beats.length, 1);
+    assert.ok(beats[0].at >= 150 && beats[0].at < 195, `heartbeat at ${beats[0].at} ms`);
+  });
+
   it("drain is idempotent and keeps later events for the final batch", async () => {
     const posted: TunnelEvent[][] = [];
     const sink = new EventSink(

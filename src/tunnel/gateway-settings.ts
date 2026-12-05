@@ -17,6 +17,36 @@ export interface GatewaySettings {
   identitySecret: string | null;
   workspaceMode: "shared" | "per_user";
   provisioning: boolean;
+  /** Null when this Collavre predates the timing contract: built-in defaults apply. */
+  tunnel: TunnelTiming | null;
+}
+
+/**
+ * Job timing Collavre sets, so the proxy's heartbeat always fits the liveness
+ * window Collavre judges a running job by.
+ */
+export interface TunnelTiming {
+  /** Upload silence after which a running job sends an empty heartbeat batch. */
+  heartbeatMs: number;
+  /** Collavre fails a running job with no event or heartbeat for this long. */
+  livenessMs: number;
+}
+
+const MIN_HEARTBEAT_MS = 1_000;
+
+function positiveInteger(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/** Null for a missing or unusable timing block; the defaults then apply. */
+export function parseTunnelTiming(value: unknown): TunnelTiming | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const heartbeatMs = positiveInteger(raw.heartbeat_ms);
+  const livenessMs = positiveInteger(raw.liveness_ms);
+  if (heartbeatMs === null || livenessMs === null) return null;
+  if (heartbeatMs < MIN_HEARTBEAT_MS || livenessMs <= heartbeatMs) return null;
+  return { heartbeatMs, livenessMs };
 }
 
 function optionalString(value: unknown): string | null {
@@ -35,6 +65,7 @@ export function parseGatewaySettings(body: unknown): GatewaySettings | null {
     identitySecret: optionalString(raw.identity_secret),
     workspaceMode: raw.workspace_mode === "per_user" ? "per_user" : "shared",
     provisioning: raw.provisioning === true,
+    tunnel: parseTunnelTiming(raw.tunnel),
   };
 }
 

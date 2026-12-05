@@ -4,7 +4,7 @@ import { mkdtemp, rm, readFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
 import type http from "http";
-import { TunnelClient, TunnelConfigError, defaultSleep } from "./client.js";
+import { MAX_UPLOAD_ATTEMPT_MS, TunnelClient, TunnelConfigError, defaultSleep, uploadAttemptTimeoutMs } from "./client.js";
 import type { TunnelConfig } from "./config.js";
 import { saveCredential } from "./credential-store.js";
 import type { TunnelEvent, TunnelJob } from "./job-runner.js";
@@ -281,6 +281,7 @@ describe("TunnelClient", () => {
         identitySecret: null,
         workspaceMode: "shared",
         provisioning: true,
+        tunnel: null,
       });
       await c.start();
       await collavre.waitFor(() => collavre.polls.length > 0);
@@ -443,6 +444,28 @@ describe("TunnelClient", () => {
     await c.start();
     await c.done;
     assert.equal(c.state, "revoked");
+  });
+
+  it("heartbeats a silent job at the interval Collavre sets", async () => {
+    collavre.configBody = {
+      admin_key: "adm",
+      provisioning: true,
+      tunnel: { heartbeat_ms: 1_000, liveness_ms: 3_000 },
+    };
+    const c = client(tokenConfig(), {
+      // The local CLI run has not sent response headers yet.
+      localFetchImpl: ((_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+        )) as typeof fetch,
+    });
+    collavre.enqueue({ id: "quiet", method: "GET", path: "/health" });
+    const started = Date.now();
+    await c.start();
+    await collavre.waitFor(() => (collavre.eventAttempts.get("quiet") ?? 0) >= 1, 2_500);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed >= 900 && elapsed < 2_000, `first heartbeat after ${elapsed} ms`);
+    assert.deepEqual(collavre.events.get("quiet"), []);
   });
 
   it("cancels a job that has produced no output yet when Collavre answers a heartbeat with 410", async () => {
@@ -632,5 +655,16 @@ describe("defaultSleep", () => {
     await pending;
     await defaultSleep(10_000, ac.signal);
     assert.ok(Date.now() - t < 1000);
+  });
+});
+
+describe("uploadAttemptTimeoutMs", () => {
+  it("keeps the default attempt timeout without Collavre timing", () => {
+    assert.equal(uploadAttemptTimeoutMs(null), MAX_UPLOAD_ATTEMPT_MS);
+    assert.equal(uploadAttemptTimeoutMs({ heartbeatMs: 10_000, livenessMs: 60_000 }), MAX_UPLOAD_ATTEMPT_MS);
+  });
+
+  it("gives up on an attempt before the liveness window would lapse", () => {
+    assert.equal(uploadAttemptTimeoutMs({ heartbeatMs: 10_000, livenessMs: 25_000 }), 15_000);
   });
 });

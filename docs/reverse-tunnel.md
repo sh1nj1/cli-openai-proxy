@@ -151,11 +151,19 @@ Fetched once per start, before the local server listens.
 
 ```json
 { "admin_key": "…", "completion_key": "…", "identity_secret": "…",
-  "workspace_mode": "shared", "provisioning": true }
+  "workspace_mode": "shared", "provisioning": true,
+  "tunnel": { "heartbeat_ms": 10000, "liveness_ms": 60000 } }
 ```
 
 `completion_key` and `identity_secret` may be `null`; `workspace_mode` is
-`shared` or `per_user`. `401`/`403` deletes the stored credential (and, if a
+`shared` or `per_user`. `tunnel` is Collavre's job timing (see
+[Heartbeat](#post-gateway_tunneljobsidevents)): `heartbeat_ms` is the upload
+silence after which a running job sends a heartbeat, `liveness_ms` the silence
+after which Collavre fails the job. Collavre owns both, because it is the side
+that judges liveness and knows how long it may itself stall. When `tunnel` is
+absent or unusable (non-integer, `heartbeat_ms` < 1000, `liveness_ms` ≤
+`heartbeat_ms`) the proxy keeps its defaults: a 10 s heartbeat and a 30 s
+upload attempt timeout. `401`/`403` deletes the stored credential (and, if a
 fresh `COLLAVRE_REGISTRATION_TOKEN` is set, registers again); `404` means an
 older Collavre — the proxy starts with its env keys only; anything else is
 retried with backoff, since without the keys it could not authenticate
@@ -204,7 +212,12 @@ once. A job ends with exactly one `end` or `error` (`{"type":"error",
 
 **Heartbeat.** While a job has nothing to upload — the CLI has not sent
 response headers yet, or the stream is silent between chunks — the proxy posts
-an empty batch, `{"events": []}`, every 10 s of upload inactivity. Collavre
+an empty batch, `{"events": []}`, once `heartbeat_ms` (default 10 s) have
+passed since its last upload settled — timed from that upload, not on a fixed
+tick, so Collavre hears from a live job at least every `heartbeat_ms` plus one
+upload round trip. Each upload attempt is aborted (and retried) after
+`min(30 s, liveness_ms − heartbeat_ms)`, so a lost request cannot use up the
+liveness window on its own. Collavre
 answers it like any other batch: `2xx` keeps the job alive (and should renew
 its lease), `410`/`404` cancels it. This is how a cancel reaches a job that
 produces no output; without it the CLI run and its concurrency slot would stay
@@ -236,11 +249,16 @@ Responses:
 - **Idempotent events.** Retried batches may repeat `seq` values.
 - **Jobs that never finish.** The proxy can die without sending a terminal
   event (kill -9, host loss, network down past the grace period). Collavre must
-  fail a job whose last event or heartbeat is older than a liveness window
-  (recommended: 3 × the 10 s heartbeat, i.e. 30 s) and report it to the caller
+  fail a job whose last event or heartbeat is older than the `liveness_ms` it
+  hands out, and report it to the caller
   as a gateway error. It must **not** re-queue a job that already received
   `head` or any chunk: the CLI run may have had side effects, and the caller
   has already seen partial output. A job that got no event at all may be
   re-queued (see Leases). Events arriving after the job was failed get `410`.
+- **Liveness window.** Size `liveness_ms` to cover one heartbeat interval, one
+  upload attempt that times out (30 s) and the longest stall Collavre itself
+  may have (a saturated thread pool queues heartbeats too). Collavre uses
+  10 s + 30 s + 20 s = 60 s. A window that only counts heartbeats (e.g. 3 ×
+  10 s) fails healthy jobs whenever Collavre stalls for ~20 s.
 - **Timeouts.** A job with no gateway connected should fail after a bounded
   wait rather than queue forever.
