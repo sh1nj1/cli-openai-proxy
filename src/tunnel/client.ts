@@ -8,8 +8,15 @@
 import { PKG_VERSION } from "../config.js";
 import type { TunnelConfig } from "./config.js";
 import { clearCredential, loadCredential, saveCredential } from "./credential-store.js";
-import { parseGatewaySettings, type GatewaySettings } from "./gateway-settings.js";
-import { isValidJob, runJob, type PostResult, type TunnelEvent, type TunnelJob } from "./job-runner.js";
+import { parseGatewaySettings, type GatewaySettings, type TunnelTiming } from "./gateway-settings.js";
+import {
+  DEFAULT_HEARTBEAT_MS,
+  isValidJob,
+  runJob,
+  type PostResult,
+  type TunnelEvent,
+  type TunnelJob,
+} from "./job-runner.js";
 
 export interface TunnelClientDeps {
   /** Loopback origin of this proxy, e.g. http://127.0.0.1:3456. */
@@ -36,6 +43,18 @@ export class TunnelConfigError extends Error {}
 const BACKOFF_BASE_MS = 1_000;
 const REVOKED = Symbol("revoked");
 const BACKOFF_MAX_MS = 30_000;
+/** Longest one events upload attempt may take; Collavre's liveness window assumes it. */
+export const MAX_UPLOAD_ATTEMPT_MS = 30_000;
+
+/**
+ * Collavre fails a running job once it has heard nothing for livenessMs, so an
+ * upload attempt must give up — and retry — before the heartbeat that would
+ * follow it could no longer land inside that window.
+ */
+export function uploadAttemptTimeoutMs(timing: TunnelTiming | null): number {
+  if (!timing) return MAX_UPLOAD_ATTEMPT_MS;
+  return Math.min(MAX_UPLOAD_ATTEMPT_MS, timing.livenessMs - timing.heartbeatMs);
+}
 
 export function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -72,6 +91,8 @@ export class TunnelClient {
   private slotWaiter: (() => void) | null = null;
   private credential: string | null = null;
   private prepared: Promise<GatewaySettings | null> | null = null;
+  /** Collavre's job timing, once prepare() has fetched it. */
+  private timing: TunnelTiming | null = null;
   private loop: Promise<void> | null = null;
   private failures = 0;
   state: TunnelState = "idle";
@@ -112,6 +133,7 @@ export class TunnelClient {
         "Collavre rejected the gateway credential (revoked?); set a new COLLAVRE_REGISTRATION_TOKEN",
       );
     }
+    this.timing = settings?.tunnel ?? null;
     return settings;
   }
 
@@ -318,7 +340,7 @@ export class TunnelClient {
       drainSignal: this.drain.signal,
       fetchImpl: this.deps.localFetchImpl,
       flushIntervalMs: this.deps.flushIntervalMs,
-      heartbeatIntervalMs: this.deps.heartbeatIntervalMs,
+      heartbeatIntervalMs: this.deps.heartbeatIntervalMs ?? this.timing?.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
       log: this.log,
     }).then(
       (outcome) => {
@@ -357,7 +379,7 @@ export class TunnelClient {
           method: "POST",
           headers: this.headers({ "Content-Type": "application/json" }),
           body: JSON.stringify({ events }),
-          signal: AbortSignal.any([bound, AbortSignal.timeout(30_000)]),
+          signal: AbortSignal.any([bound, AbortSignal.timeout(uploadAttemptTimeoutMs(this.timing))]),
         });
         if (response.ok) return "ok";
         // 410: Collavre dropped the job (caller left, job timed out).

@@ -1,6 +1,12 @@
 import { describe, it, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { applyGatewaySettings, parseGatewaySettings, type GatewaySettings } from "./gateway-settings.js";
+import {
+  applyGatewaySettings,
+  MAX_TIMER_MS,
+  parseGatewaySettings,
+  parseTunnelTiming,
+  type GatewaySettings,
+} from "./gateway-settings.js";
 import { resetCapturedProxySecrets, takeProxySecret } from "../config.js";
 
 const SECRET = "s".repeat(32);
@@ -12,6 +18,7 @@ function settings(overrides: Partial<GatewaySettings> = {}): GatewaySettings {
     identitySecret: SECRET,
     workspaceMode: "shared",
     provisioning: true,
+    tunnel: null,
     ...overrides,
   };
 }
@@ -37,12 +44,39 @@ describe("parseGatewaySettings", () => {
       identitySecret: null,
       workspaceMode: "shared",
       provisioning: false,
+      tunnel: null,
     });
+  });
+
+  it("maps Collavre's job timing", () => {
+    assert.deepEqual(
+      parseGatewaySettings({ admin_key: "adm", tunnel: { heartbeat_ms: 10_000, liveness_ms: 60_000 } })?.tunnel,
+      { heartbeatMs: 10_000, livenessMs: 60_000 },
+    );
   });
 
   it("rejects bodies without an admin key", () => {
     for (const body of [null, "x", {}, { admin_key: "" }, { admin_key: 1 }]) {
       assert.equal(parseGatewaySettings(body), null);
+    }
+  });
+});
+
+describe("parseTunnelTiming", () => {
+  it("ignores timing it cannot honour, so the defaults apply", () => {
+    for (const value of [
+      undefined,
+      "x",
+      {},
+      { heartbeat_ms: 10_000 },
+      { heartbeat_ms: "10000", liveness_ms: 60_000 },
+      { heartbeat_ms: 10_000, liveness_ms: 1.5 },
+      { heartbeat_ms: 0, liveness_ms: 60_000 },
+      { heartbeat_ms: 999, liveness_ms: 60_000 },
+      { heartbeat_ms: 10_000, liveness_ms: 10_000 },
+      { heartbeat_ms: MAX_TIMER_MS + 1, liveness_ms: MAX_TIMER_MS + 2 },
+    ]) {
+      assert.equal(parseTunnelTiming(value), null, JSON.stringify(value));
     }
   });
 });

@@ -107,9 +107,11 @@ export function sanitizeResponseHeaders(headers: Headers): Record<string, string
  * server can append by seq; chunks coalesce up to maxBatchBytes or
  * flushIntervalMs, while head/end/error flush immediately.
  *
- * While nothing is being uploaded, an empty heartbeat batch goes out every
- * heartbeatMs so a cancel (410) reaches a job that is silent — waiting for
- * response headers or between stream chunks.
+ * While nothing is being uploaded, an empty heartbeat batch goes out once
+ * heartbeatMs have passed since the last upload settled, so a cancel (410)
+ * reaches a job that is silent — waiting for response headers or between
+ * stream chunks — and Collavre hears from the job at least every heartbeatMs
+ * plus one upload round trip, which its liveness window is sized for.
  *
  * drain() (shutdown) abandons the regular upload chain — its retries could
  * outlast the grace period — and close() then sends every event Collavre has
@@ -140,12 +142,9 @@ export class EventSink {
     private readonly onStop: () => void,
     private readonly flushIntervalMs: number,
     private readonly maxBatchBytes: number,
-    heartbeatMs = 0,
+    private readonly heartbeatMs = 0,
   ) {
-    if (heartbeatMs > 0) {
-      this.heartbeat = setInterval(() => this.beat(heartbeatMs), heartbeatMs);
-      this.heartbeat.unref();
-    }
+    this.armHeartbeat();
   }
 
   get draining(): boolean {
@@ -226,15 +225,25 @@ export class EventSink {
       } finally {
         this.inFlight -= 1;
         this.lastActivity = Date.now();
+        this.armHeartbeat();
         settled();
       }
     });
   }
 
-  private beat(heartbeatMs: number): void {
+  /** (Re)starts the heartbeat countdown from the last settled upload. */
+  private armHeartbeat(): void {
+    this.stopHeartbeat();
+    if (this.heartbeatMs <= 0 || this.stopped || this.draining) return;
+    const delay = Math.max(0, this.lastActivity + this.heartbeatMs - Date.now());
+    this.heartbeat = setTimeout(() => this.beat(), delay);
+    this.heartbeat.unref();
+  }
+
+  /** Skipped while a batch is queued or uploading: its completion re-arms. */
+  private beat(): void {
+    this.heartbeat = null;
     if (this.stopped || this.draining || this.inFlight > 0 || this.pending.length > 0) return;
-    if (Date.now() - this.lastActivity < heartbeatMs) return;
-    this.lastActivity = Date.now();
     this.enqueue([]);
   }
 
@@ -247,7 +256,7 @@ export class EventSink {
 
   private stopHeartbeat(): void {
     if (this.heartbeat) {
-      clearInterval(this.heartbeat);
+      clearTimeout(this.heartbeat);
       this.heartbeat = null;
     }
   }
