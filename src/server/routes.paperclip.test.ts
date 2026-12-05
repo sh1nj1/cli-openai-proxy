@@ -4,7 +4,7 @@ import type { Request, Response } from "express";
 import { EventEmitter } from "events";
 
 // Import the module under test AND the registry we will stub.
-import { handleChatCompletions } from "./routes.js";
+import { handleChatCompletions, parseServiceTier } from "./routes.js";
 import { runnerFactory, resolvePaperclipModel } from "../adapter/paperclip-registry.js";
 import { usageTracker } from "../usage/tracker.js";
 import { PaperclipRunner, type AdapterExecute } from "../adapter/paperclip-runner.js";
@@ -679,6 +679,88 @@ test("an unknown x_cli_events value is a 400 before any CLI runs", async () => {
     assert.deepEqual(statuses, [400]);
     assert.match(res.body, /invalid_x_cli_events/);
     assert.equal(ran, false);
+  } finally {
+    runnerFactory.create = orig;
+  }
+});
+
+test("parseServiceTier maps OpenAI tiers to Codex Fast mode", () => {
+  assert.equal(parseServiceTier(undefined), undefined);
+  assert.equal(parseServiceTier(null), undefined);
+  assert.equal(parseServiceTier("  "), undefined);
+  assert.equal(parseServiceTier("priority"), true);
+  assert.equal(parseServiceTier(" Fast "), true);
+  assert.equal(parseServiceTier("default"), false);
+  assert.equal(parseServiceTier("auto"), undefined);
+  assert.equal(parseServiceTier(" AUTO "), undefined);
+  assert.equal(parseServiceTier("flex"), "invalid");
+  assert.equal(parseServiceTier("scale"), "invalid");
+  assert.equal(parseServiceTier("toString"), "invalid");
+  assert.equal(parseServiceTier(true), "invalid");
+});
+
+test("service_tier reaches the runner factory as this request's Codex Fast mode", async () => {
+  const orig = runnerFactory.create;
+  const seen: unknown[] = [];
+  runnerFactory.create = (model, options) => {
+    seen.push(options?.codexFastMode);
+    return new PaperclipRunner(async (ctx) => {
+      await ctx.onLog("stdout", resultLine);
+      return { exitCode: 0, signal: null, timedOut: false };
+    }, { engine: "cli" });
+  };
+  try {
+    for (const service_tier of ["priority", "default", "auto", undefined]) {
+      const req = { body: { model: "paperclip/codex_local", service_tier,
+        messages: [{ role: "user", content: "hi" }] } } as unknown as Request;
+      await handleChatCompletions(req, fakeRes());
+    }
+    assert.deepEqual(seen, [true, false, undefined, undefined]);
+  } finally {
+    runnerFactory.create = orig;
+  }
+});
+
+test("an unknown service_tier is a 400 and never starts a run", async () => {
+  const orig = runnerFactory.create;
+  let started = false;
+  runnerFactory.create = (model, options) => { started = true; return orig(model, options); };
+  try {
+    const req = { body: { model: "paperclip/codex_local", service_tier: "flex",
+      messages: [{ role: "user", content: "hi" }] } } as unknown as Request;
+    const res = fakeRes();
+    let statusCode = 0;
+    res.status = (code: number) => { statusCode = code; return res; };
+    await handleChatCompletions(req, res);
+    assert.equal(statusCode, 400);
+    assert.match(res.body, /invalid_service_tier/);
+    assert.equal(started, false);
+  } finally {
+    runnerFactory.create = orig;
+  }
+});
+
+test("non-codex models ignore service_tier, even tiers codex_local rejects", async () => {
+  const orig = runnerFactory.create;
+  const seen: unknown[] = [];
+  runnerFactory.create = (model, options) => {
+    seen.push(options?.codexFastMode);
+    return new PaperclipRunner(async (ctx) => {
+      await ctx.onLog("stdout", resultLine);
+      return { exitCode: 0, signal: null, timedOut: false };
+    }, { engine: "cli" });
+  };
+  try {
+    for (const service_tier of ["flex", "priority"]) {
+      const req = { body: { model: "paperclip/claude_local", service_tier,
+        messages: [{ role: "user", content: "hi" }] } } as unknown as Request;
+      const res = fakeRes();
+      let statusCode = 200;
+      res.status = (code: number) => { statusCode = code; return res; };
+      await handleChatCompletions(req, res);
+      assert.equal(statusCode, 200);
+    }
+    assert.deepEqual(seen, [undefined, undefined]);
   } finally {
     runnerFactory.create = orig;
   }

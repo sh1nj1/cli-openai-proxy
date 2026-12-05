@@ -6,7 +6,7 @@
 
 import type { Request, Response } from "express";
 import { v4 as uuidv4 } from "uuid";
-import { runnerFactory, PAPERCLIP_MODEL_IDS, UnknownPaperclipModelError, DEFAULT_MODEL } from "../adapter/paperclip-registry.js";
+import { runnerFactory, resolvePaperclipModel, PAPERCLIP_MODEL_IDS, UnknownPaperclipModelError, DEFAULT_MODEL } from "../adapter/paperclip-registry.js";
 import type { AgentRunner } from "../adapter/agent-runner.js";
 import { openaiToCli } from "../adapter/openai-to-cli.js";
 import { materializeImages, ImageValidationError } from "../adapter/image-materializer.js";
@@ -59,6 +59,33 @@ class ToolEventNarrator {
 }
 
 /**
+ * `service_tier` values mapped to Codex Fast mode. "priority" is OpenAI's name
+ * for the tier Codex calls "fast"; both are accepted. "default" is OpenAI's
+ * standard processing, so it turns Fast mode off. "auto" means "use the
+ * configured default", which here is the provisioned manifest (undefined).
+ * OpenAI's "flex" and "scale" tiers have no Codex equivalent and are rejected.
+ */
+const SERVICE_TIER_FAST_MODE: Readonly<Record<string, boolean | undefined>> = {
+  priority: true,
+  fast: true,
+  default: false,
+  auto: undefined,
+};
+
+/**
+ * Per-request Codex Fast mode. Undefined (omitted, null, blank, or "auto") defers
+ * to the provisioned manifest; anything unrecognized is rejected rather than
+ * ignored, so a caller never silently runs on a tier it did not ask for.
+ */
+export function parseServiceTier(value: unknown): boolean | undefined | "invalid" {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") return "invalid";
+  const tier = value.trim().toLowerCase();
+  if (tier === "") return undefined;
+  return Object.hasOwn(SERVICE_TIER_FAST_MODE, tier) ? SERVICE_TIER_FAST_MODE[tier] : "invalid";
+}
+
+/**
  * Handle POST /v1/chat/completions
  *
  * Main endpoint for chat requests, supports both streaming and non-streaming
@@ -99,6 +126,21 @@ export async function handleChatCompletions(
     }
     const surfaceTools = cliEvents === "reasoning";
 
+    // service_tier only drives Codex Fast mode, so only codex_local runs validate
+    // it. Other adapters ignore the field, as they did before it was supported.
+    const isCodexLocal = resolvePaperclipModel(requestedModel)?.spec.adapterType === "codex_local";
+    const serviceTier = isCodexLocal ? parseServiceTier(body.service_tier) : undefined;
+    if (serviceTier === "invalid") {
+      res.status(400).json({
+        error: {
+          message: `service_tier must be one of: ${Object.keys(SERVICE_TIER_FAST_MODE).join(", ")}`,
+          type: "invalid_request_error",
+          code: "invalid_service_tier",
+        },
+      });
+      return;
+    }
+
     // Materialize any image_url parts to local temp files (data URLs) or inline
     // links (http URLs) BEFORE conversion, so every adapter sees them uniformly.
     // cleanup removes the per-request temp files once the response completes.
@@ -106,7 +148,7 @@ export async function handleChatCompletions(
     try {
       // Convert to CLI input format
       const cliInput = openaiToCli({ ...body, messages: preparedMessages });
-      const subprocess = runnerFactory.create(requestedModel);
+      const subprocess = runnerFactory.create(requestedModel, { codexFastMode: serviceTier });
 
       if (stream) {
         await handleStreamingResponse(req, res, subprocess, cliInput, requestId, requestedModel, startTime, cliInput.jsonMode, body.stream_options?.include_usage === true, surfaceTools);

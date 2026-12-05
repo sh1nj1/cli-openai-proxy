@@ -45,7 +45,26 @@ enabling a manifest that contains `git` sources.
 
 ## Codex Fast mode
 
-Collavre can configure `paperclip/codex_local` through the same manifest:
+Prefer setting Fast mode on each `/v1/chat/completions` request with the
+OpenAI `service_tier` field. It applies to `paperclip/codex_local` runs only:
+
+| `service_tier`        | Effect                                  |
+|-----------------------|-----------------------------------------|
+| `priority` or `fast`  | Fast mode on for this run               |
+| `default`             | Fast mode off for this run              |
+| `auto`, omitted, null, blank | Use the manifest setting described below |
+| anything else         | `400 invalid_service_tier`, no run      |
+
+OpenAI's `flex` and `scale` tiers have no Codex equivalent, so the proxy does not
+support them and rejects them on `paperclip/codex_local`. Other models ignore
+`service_tier` entirely and never reject it.
+
+A request's own value always wins over the manifest. That keeps agents that share
+one gateway (and therefore one shared-mode workspace manifest) from overriding
+each other's setting, and it does not depend on a manifest sync succeeding.
+
+As a fallback for callers that omit `service_tier`, Collavre can configure
+`paperclip/codex_local` through the same manifest:
 
 ```json
 {
@@ -58,8 +77,7 @@ Collavre can configure `paperclip/codex_local` through the same manifest:
 Register its URL through `provisioning_url` at authentication or
 `POST /v1/provision/manifest` with `{"url":"https://example.com/provision.json"}`.
 After changing the manifest, call `POST /v1/provision/sync`, or wait for the
-configured refetch interval. No manifest or Fast setting is sent with each
-`/v1/chat/completions` request.
+configured refetch interval.
 
 `fast_mode` accepts only a JSON boolean. Unknown runtime fields are rejected
 with `invalid_manifest`; arbitrary CLI arguments and environment variables are
