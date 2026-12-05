@@ -32,8 +32,9 @@ export interface OpenAIChatRequest {
   reasoning_effort?: string;
   /**
    * OpenAI service tier. For `paperclip/codex_local`, "priority" (alias "fast")
-   * requests Codex Fast mode for this run and "default"/"auto" turns it off; an
-   * omitted value falls back to the provisioned manifest setting.
+   * requests Codex Fast mode for this run and "default" turns it off; "auto" or an
+   * omitted value falls back to the provisioned manifest setting. Other adapters
+   * ignore it.
    */
   service_tier?: string;
   /**

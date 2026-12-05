@@ -6,7 +6,7 @@
 
 import type { Request, Response } from "express";
 import { v4 as uuidv4 } from "uuid";
-import { runnerFactory, PAPERCLIP_MODEL_IDS, UnknownPaperclipModelError, DEFAULT_MODEL } from "../adapter/paperclip-registry.js";
+import { runnerFactory, resolvePaperclipModel, PAPERCLIP_MODEL_IDS, UnknownPaperclipModelError, DEFAULT_MODEL } from "../adapter/paperclip-registry.js";
 import type { AgentRunner } from "../adapter/agent-runner.js";
 import { openaiToCli } from "../adapter/openai-to-cli.js";
 import { materializeImages, ImageValidationError } from "../adapter/image-materializer.js";
@@ -60,19 +60,22 @@ class ToolEventNarrator {
 
 /**
  * `service_tier` values mapped to Codex Fast mode. "priority" is OpenAI's name
- * for the tier Codex calls "fast"; both are accepted.
+ * for the tier Codex calls "fast"; both are accepted. "default" is OpenAI's
+ * standard processing, so it turns Fast mode off. "auto" means "use the
+ * configured default", which here is the provisioned manifest (undefined).
+ * OpenAI's "flex" and "scale" tiers have no Codex equivalent and are rejected.
  */
-const SERVICE_TIER_FAST_MODE: Readonly<Record<string, boolean>> = {
+const SERVICE_TIER_FAST_MODE: Readonly<Record<string, boolean | undefined>> = {
   priority: true,
   fast: true,
   default: false,
-  auto: false,
+  auto: undefined,
 };
 
 /**
- * Per-request Codex Fast mode. Undefined (omitted, null, or blank) defers to the
- * provisioned manifest; anything unrecognized is rejected rather than ignored,
- * so a caller never silently runs on a tier it did not ask for.
+ * Per-request Codex Fast mode. Undefined (omitted, null, blank, or "auto") defers
+ * to the provisioned manifest; anything unrecognized is rejected rather than
+ * ignored, so a caller never silently runs on a tier it did not ask for.
  */
 export function parseServiceTier(value: unknown): boolean | undefined | "invalid" {
   if (value === undefined || value === null) return undefined;
@@ -123,7 +126,10 @@ export async function handleChatCompletions(
     }
     const surfaceTools = cliEvents === "reasoning";
 
-    const serviceTier = parseServiceTier(body.service_tier);
+    // service_tier only drives Codex Fast mode, so only codex_local runs validate
+    // it. Other adapters ignore the field, as they did before it was supported.
+    const isCodexLocal = resolvePaperclipModel(requestedModel)?.spec.adapterType === "codex_local";
+    const serviceTier = isCodexLocal ? parseServiceTier(body.service_tier) : undefined;
     if (serviceTier === "invalid") {
       res.status(400).json({
         error: {

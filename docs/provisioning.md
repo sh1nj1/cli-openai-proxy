@@ -51,9 +51,13 @@ OpenAI `service_tier` field. It applies to `paperclip/codex_local` runs only:
 | `service_tier`        | Effect                                  |
 |-----------------------|-----------------------------------------|
 | `priority` or `fast`  | Fast mode on for this run               |
-| `default` or `auto`   | Fast mode off for this run              |
-| omitted, null, blank  | Use the manifest setting described below |
+| `default`             | Fast mode off for this run              |
+| `auto`, omitted, null, blank | Use the manifest setting described below |
 | anything else         | `400 invalid_service_tier`, no run      |
+
+OpenAI's `flex` and `scale` tiers have no Codex equivalent, so the proxy does not
+support them and rejects them on `paperclip/codex_local`. Other models ignore
+`service_tier` entirely and never reject it.
 
 A request's own value always wins over the manifest. That keeps agents that share
 one gateway (and therefore one shared-mode workspace manifest) from overriding
