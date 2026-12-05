@@ -161,8 +161,8 @@ Fetched once per start, before the local server listens.
 silence after which a running job sends a heartbeat, `liveness_ms` the silence
 after which Collavre fails the job. Collavre owns both, because it is the side
 that judges liveness and knows how long it may itself stall. When `tunnel` is
-absent or unusable (non-integer, `heartbeat_ms` < 1000, `liveness_ms` ≤
-`heartbeat_ms`) the proxy keeps its defaults: a 10 s heartbeat and a 30 s
+absent or unusable (non-integer, `heartbeat_ms` < 1000 or above the
+2³¹−1 ms timer limit, `liveness_ms` ≤ `heartbeat_ms`) the proxy keeps its defaults: a 10 s heartbeat and a 30 s
 upload attempt timeout. `401`/`403` deletes the stored credential (and, if a
 fresh `COLLAVRE_REGISTRATION_TOKEN` is set, registers again); `404` means an
 older Collavre — the proxy starts with its env keys only; anything else is
@@ -246,6 +246,14 @@ Responses:
 - **Leases.** A job handed to a poll that the proxy never received (e.g. the
   proxy restarted mid-poll) must be re-queued if no `head`/`error` event arrives
   within a lease window. The proxy ignores a redelivered id it is still running.
+  *Known limit:* until a job's first event arrives it is judged by the lease
+  (Collavre: 30 s), not by `liveness_ms`. A heartbeat Collavre accepts renews
+  the lease, but the first heartbeat only goes out `heartbeat_ms` after the
+  claim, so a Collavre stall of about `lease − heartbeat_ms` (≈20 s) before the
+  CLI's first output can redeliver the job while the first run is still alive.
+  The proxy ignores a redelivered id it is still running, so this only bites
+  across a proxy restart or a second proxy on the same gateway, where the CLI
+  can run twice.
 - **Idempotent events.** Retried batches may repeat `seq` values.
 - **Jobs that never finish.** The proxy can die without sending a terminal
   event (kill -9, host loss, network down past the grace period). Collavre must

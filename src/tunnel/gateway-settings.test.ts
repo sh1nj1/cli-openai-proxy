@@ -1,6 +1,12 @@
 import { describe, it, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { applyGatewaySettings, parseGatewaySettings, parseTunnelTiming, type GatewaySettings } from "./gateway-settings.js";
+import {
+  applyGatewaySettings,
+  MAX_TIMER_MS,
+  parseGatewaySettings,
+  parseTunnelTiming,
+  type GatewaySettings,
+} from "./gateway-settings.js";
 import { resetCapturedProxySecrets, takeProxySecret } from "../config.js";
 
 const SECRET = "s".repeat(32);
@@ -68,6 +74,7 @@ describe("parseTunnelTiming", () => {
       { heartbeat_ms: 0, liveness_ms: 60_000 },
       { heartbeat_ms: 999, liveness_ms: 60_000 },
       { heartbeat_ms: 10_000, liveness_ms: 10_000 },
+      { heartbeat_ms: MAX_TIMER_MS + 1, liveness_ms: MAX_TIMER_MS + 2 },
     ]) {
       assert.equal(parseTunnelTiming(value), null, JSON.stringify(value));
     }

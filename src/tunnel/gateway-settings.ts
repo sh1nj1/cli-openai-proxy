@@ -33,6 +33,8 @@ export interface TunnelTiming {
 }
 
 const MIN_HEARTBEAT_MS = 1_000;
+/** Largest delay setTimeout honours; Node fires anything above it after 1 ms. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 
 function positiveInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -45,7 +47,7 @@ export function parseTunnelTiming(value: unknown): TunnelTiming | null {
   const heartbeatMs = positiveInteger(raw.heartbeat_ms);
   const livenessMs = positiveInteger(raw.liveness_ms);
   if (heartbeatMs === null || livenessMs === null) return null;
-  if (heartbeatMs < MIN_HEARTBEAT_MS || livenessMs <= heartbeatMs) return null;
+  if (heartbeatMs < MIN_HEARTBEAT_MS || heartbeatMs > MAX_TIMER_MS || livenessMs <= heartbeatMs) return null;
   return { heartbeatMs, livenessMs };
 }
 
