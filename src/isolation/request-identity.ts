@@ -127,6 +127,27 @@ export function resolveRequestIdentity(req: Request): RequestIdentity | null {
   return mapped ?? signedIdentity(req);
 }
 
+const SIGNED_IDENTITY_HEADERS = [
+  "x-cli-proxy-tenant-id",
+  "x-cli-proxy-user-id",
+  "x-cli-proxy-workspace-id",
+  "x-cli-proxy-identity-timestamp",
+  "x-cli-proxy-identity-signature",
+];
+
+/** True when the caller attempted signed identity, valid or not. */
+export function hasSignedIdentityHeaders(req: Request): boolean {
+  return SIGNED_IDENTITY_HEADERS.some((name) => req.headers[name] !== undefined);
+}
+
+/**
+ * Signed identity only. A solo gateway has no OS users to route, so mapped
+ * user keys stay a worker-routing feature; the signature alone selects a workspace.
+ */
+export function resolveSignedIdentity(req: Request): RequestIdentity | null {
+  return signedIdentity(req);
+}
+
 export function requireRequestIdentity(req: Request, res: Response, next: NextFunction): void {
   const identity = resolveRequestIdentity(req);
   if (!identity) {

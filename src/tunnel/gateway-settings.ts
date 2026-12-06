@@ -87,7 +87,9 @@ export function applyGatewaySettings(
   addProxySecretKeys("AUTH_ADMIN_KEYS", [settings.adminKey]);
   if (settings.completionKey) addProxySecretKeys("API_KEYS", [settings.completionKey]);
 
-  if (options.perUserWorkers && settings.identitySecret) {
+  // Both modes need it: workers route users by it, and a solo gateway uses it
+  // to give each Collavre agent its own workspace HOME.
+  if (settings.identitySecret) {
     const configured = takeProxySecret("USER_IDENTITY_HMAC_SECRET")?.trim();
     if (configured && configured !== settings.identitySecret) {
       options.warn("[tunnel] USER_IDENTITY_HMAC_SECRET differs from Collavre's identity secret; using Collavre's");

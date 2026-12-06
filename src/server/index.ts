@@ -42,7 +42,9 @@ import { getTimeoutMs } from "../config.js";
 import { resetSessions } from "../auth/session-manager.js";
 import { handleAuthorizedSession, initProvisioning, shutdownProvisioning } from "../provision/sync.js";
 import {
+  hasSignedIdentityHeaders,
   initRequestIdentity,
+  resolveSignedIdentity,
   requestUsesMappedIdentity,
   requireRequestIdentity,
 } from "../isolation/request-identity.js";
@@ -74,13 +76,10 @@ let serverInstance: Server | null = null;
 
 export function initializeGatewaySecurity(userWorkerRoutingActive = false) {
   const identity = initRequestIdentity();
-  if (
-    !userWorkerRoutingActive
-    && (identity.mappedKeyCount > 0 || identity.signedHeadersEnabled)
-  ) {
-    throw new Error(
-      "USER_API_KEYS and USER_IDENTITY_HMAC_SECRET require active per-user worker routing",
-    );
+  // Mapped keys select an OS user, which only worker routing has. A signed
+  // identity also selects an agent workspace, which a solo gateway can honour.
+  if (!userWorkerRoutingActive && identity.mappedKeyCount > 0) {
+    throw new Error("USER_API_KEYS requires active per-user worker routing");
   }
   const auth = initAuth();
   const admin = initAuthAdmin();
@@ -96,6 +95,7 @@ export function createApp(config: AppConfig = {}): Express {
   const role = config.role ?? "gateway";
   const userWorkerProxy = config.userWorkerProxy;
   let onAuthorizedProvisioningUrl: AppConfig["onAuthorizedProvisioningUrl"];
+  let soloWorkspaceIdentity = false;
   app.locals.cliProxyRole = role;
   app.locals.authUiEnabled = false;
   // Read by /health/ready, which must not report this process's engines as the
@@ -130,6 +130,10 @@ export function createApp(config: AppConfig = {}): Express {
 	  + `${provisionStatus.manifestUrl ? ", fixed manifest configured" : ""})`
         : "[Server] Agent provisioning disabled (set PROVISION_SYNC=1 to enable)",
     );
+    soloWorkspaceIdentity = !userWorkerProxy && identityStatus.signedHeadersEnabled;
+    if (soloWorkspaceIdentity) {
+      console.log("[Server] Signed agent workspaces enabled (each agent gets its own HOME)");
+    }
     if (userWorkerProxy) {
       console.log(
         `[Server] Per-user workers enabled (${identityStatus.mappedKeyCount} mapped key(s), `
@@ -247,10 +251,52 @@ export function createApp(config: AppConfig = {}): Express {
     );
   }
 
+  // A solo gateway has no per-user worker to separate agents, so one shared
+  // HOME would let the last-provisioned agent's Collavre token and manifest
+  // stand in for every agent. Honour the signed workspace header here as the
+  // worker does: verified before the body is buffered, entered after it.
+  const soloWorkspaces = new WeakMap<Request, string>();
+  const soloWorkspaceRoutes = [
+    "/v1/chat/completions",
+    "/v1/usage",
+    "/v1/usage/recent",
+    AUTH_PROVISIONING_PREFIX,
+    PROVISION_PREFIX,
+  ];
+  if (soloWorkspaceIdentity) {
+    app.use(soloWorkspaceRoutes, (req: Request, res: Response, next: NextFunction) => {
+      if (!hasSignedIdentityHeaders(req)) {
+	next();
+	return;
+      }
+      const identity = resolveSignedIdentity(req);
+      if (!identity) {
+	// Falling back to the shared HOME would run this agent as whichever
+	// agent provisioned it last — the failure this check exists to stop.
+	res.status(401).json({
+	  error: {
+	    message: "The signed agent workspace identity is invalid or expired",
+	    type: "authentication_error",
+	    code: "invalid_workspace_identity",
+	  },
+	});
+	return;
+      }
+      if (identity.workspaceScoped) soloWorkspaces.set(req, identity.workspaceId);
+      next();
+    });
+  }
+
   // Body parsing. 30mb accommodates the 20MB decoded-image ceiling plus base64
   // (~33%) overhead and surrounding text, so oversized images hit the clean 400
   // in the image materializer rather than a raw 413 from the body parser.
   app.use(express.json({ limit: "30mb" }));
+
+  if (soloWorkspaceIdentity) {
+    app.use(soloWorkspaceRoutes, (req: Request, _res: Response, next: NextFunction) => {
+      runInWorkspace(soloWorkspaces.get(req), next);
+    });
+  }
 
   const scoped = (handler: RequestHandler): RequestHandler[] => {
     if (!userWorkerProxy) return [handler];
