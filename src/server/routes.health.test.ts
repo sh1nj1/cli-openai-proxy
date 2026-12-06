@@ -107,18 +107,19 @@ describe("health endpoints", () => {
     });
   });
 
-  test("readiness answers 503 only when every engine is provably unusable", async () => {
+  test("readiness stays reachable and reports the login state when every engine is logged out", async () => {
     stubEngines({ codex: "unauthenticated", claude: "unauthenticated" });
     await warmEngineProbe();
     await serve(async base => {
       const res = await fetch(`${base}/health/ready`);
-      assert.equal(res.status, 503);
-      assert.equal((await jsonOf(res)).status, "down");
+      assert.equal(res.status, 200);
+      const body = await jsonOf(res);
+      assert.equal(body.status, "degraded");
+      assert.equal(body.engines.items.codex.state, "unauthenticated");
+      assert.equal(body.engines.items.claude.state, "unauthenticated");
     });
   });
 
-  // A healthy macOS host reports claude as unknown forever (keychain), so this is
-  // the state a fail-closed rollup would have pinned at 503.
   test("an all-unknown host is degraded at 200, not down", async () => {
     stubEngines({ codex: "unknown", claude: "unknown" });
     await warmEngineProbe();

@@ -402,7 +402,7 @@ See [docs/cli-auth-provisioning.md](docs/cli-auth-provisioning.md).
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/health` | GET | Liveness — always 200 while the process answers. Wire supervisors here |
-| `/health/ready` | GET | Readiness — engine state rollup; 503 only when every CLI is logged out |
+| `/health/ready` | GET | Readiness and engine authentication summary. Returns 200 while the gateway can serve requests |
 | `/v1/models` | GET | Supported model catalog — static, does not check whether a CLI is installed or authenticated |
 | `/v1/chat/completions` | POST | Chat completions (streaming & non-streaming) |
 | `/v1/usage` | GET | Usage stats |

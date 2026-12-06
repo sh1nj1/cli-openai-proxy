@@ -92,13 +92,7 @@ export interface EngineAuthSession {
   wait?(): Promise<AuthSubmitResult>;
 }
 
-/**
- * Tri-state on purpose. Claude Code keeps host credentials in the OS keychain,
- * which this process cannot read, so "not provisioned through this API" is NOT
- * evidence of being logged out. Reporting that as `unauthenticated` would tell a
- * caller to re-run a login flow it does not need; `unknown` says "ask by making
- * a request" instead.
- */
+/** `unknown` means the proxy could not obtain a definitive login state. */
 export interface EngineAuthStatus {
   state: "authenticated" | "unauthenticated" | "unknown";
   /** Where the credential came from: provisioned via this API, or already on the host. */
