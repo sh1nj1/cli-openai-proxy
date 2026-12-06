@@ -305,6 +305,38 @@ test("a streaming auth error carries the same relative auth UI link in-band", as
   }
 });
 
+test("the Codex managed-home credential preflight returns a streaming login error", async () => {
+  const authExecute: AdapterExecute = async () => {
+    throw new Error('no Codex credentials provisioned for managed home "/tmp/codex-home" ' +
+      "(no usable auth.json and OPENAI_API_KEY is empty). Sign in to Codex on the host.");
+  };
+  const orig = runnerFactory.create;
+  runnerFactory.create = () => new PaperclipRunner(
+    authExecute,
+    { engine: "cli" },
+    { engine: "codex" },
+  );
+
+  try {
+    const req = {
+      app: { locals: { cliProxyRole: "gateway", authUiEnabled: true } },
+      headers: {},
+      body: { model: "paperclip/codex_local", stream: true,
+	messages: [{ role: "user", content: "hi" }] },
+    } as unknown as Request;
+    const res = fakeRes();
+
+    await handleChatCompletions(req, res);
+
+    assert.match(res.body, /"code":"engine_unauthenticated"/);
+    assert.match(res.body, /"engine":"codex"/);
+    assert.doesNotMatch(res.body, /\/tmp\/codex-home/);
+    assert.match(res.body, /"auth_url":"\/auth\?engine=codex"/);
+  } finally {
+    runnerFactory.create = orig;
+  }
+});
+
 test("a model id outside the paperclip namespace is a 404 model_not_found", async () => {
   // Uses the real runnerFactory.create: if a legacy claude-max/* alias ever comes
   // back, this catches it.
