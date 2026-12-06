@@ -328,7 +328,15 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
       .catch(async (err: unknown) => {
         parser.flush();
 	await this.cleanupRunDirectories(codexCustomHome);
-        this.emit("error", err instanceof Error ? err : new Error(String(err)));
+	const error = err instanceof Error ? err : new Error(String(err));
+	// The local Codex adapter throws an untyped error before spawning the CLI
+	// when the managed home has neither a usable login nor an API key.
+	const missingCodexLogin = this.engine === "codex" &&
+	  error.message.startsWith("no Codex credentials provisioned for managed home ") &&
+	  error.message.includes("(no usable auth.json and OPENAI_API_KEY is empty).");
+	this.emit("error", missingCodexLogin
+	  ? engineUnauthenticatedError("codex", "Codex sign-in required.")
+	  : error);
         this.emit("close", 1);
       });
   }
