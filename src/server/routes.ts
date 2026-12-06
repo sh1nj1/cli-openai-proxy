@@ -719,7 +719,6 @@ export function handleHealthReady(req: Request, res: Response): void {
 
   const health = engineHealth();
   const status = rollupStatus(health.items);
-  if (status === "down") res.status(503);
 
   if (!detailed) {
     res.json({

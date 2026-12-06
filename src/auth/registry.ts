@@ -17,11 +17,6 @@ const STATUS_TIMEOUT_MS = 15_000;
 
 const firstLine = (text: string): string => text.trim().split("\n")[0]?.trim() ?? "";
 
-/**
- * Claude host credentials live in the OS keychain (macOS) and are unreadable
- * here, so only a provisioned token or an explicit env credential is provable.
- * Everything else is reported as unknown rather than guessed — see EngineAuthStatus.
- */
 async function claudeStatus(): Promise<EngineAuthStatus> {
   if (hasInjectableCredential("claude")) {
     return { state: "authenticated", source: "provisioned" };
@@ -29,19 +24,28 @@ async function claudeStatus(): Promise<EngineAuthStatus> {
   if (process.env[CLAUDE_OAUTH_TOKEN_ENV] || process.env.ANTHROPIC_API_KEY) {
     return { state: "authenticated", source: "host", detail: "credential supplied via environment" };
   }
-  return {
-    state: "unknown",
-    detail:
-      "No credential provisioned through this API. Claude Code may still be logged in on the host " +
-      "(credentials are kept in the OS keychain and cannot be read here).",
-  };
+  try {
+    const { exitCode, stdout } = await commandRunner.run(
+      "claude", ["auth", "status", "--json"], null, STATUS_TIMEOUT_MS,
+    );
+    if (exitCode === 0 || exitCode === 1) {
+      const status: { loggedIn?: unknown } | null = JSON.parse(stdout);
+      if (exitCode === 0 && status?.loggedIn === true) return { state: "authenticated", source: "host" };
+      if (exitCode === 1 && status?.loggedIn === false) return { state: "unauthenticated" };
+    }
+  } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+      return { state: "unknown", detail: "claude CLI not found on the service PATH" };
+    }
+  }
+  return { state: "unknown", detail: "`claude auth status` did not report a login state" };
 }
 
 /**
  * codex exposes a real check, so its status is definitive — but only when the CLI
  * actually answered. A run that timed out or was killed produces no verdict, and
  * reporting that as `unauthenticated` would send the caller through a login flow
- * it may not need (the same reasoning as claudeStatus above).
+ * it may not need.
  */
 async function codexStatus(): Promise<EngineAuthStatus> {
   try {

@@ -49,6 +49,7 @@ describe("claude auth status", () => {
   });
 
   afterEach(() => {
+    commandRunner.run = runCommand;
     clearAllCredentials();
     for (const name of CLAUDE_STATUS_ENV_VARS) {
       const value = savedClaudeStatusEnv[name];
@@ -71,8 +72,8 @@ describe("claude auth status", () => {
 
     delete process.env[TRUST_COMPLETION_CALLERS_VAR];
 
-    const withheld = await claudeStatus();
-    assert.strictEqual(withheld.state, "unknown");
+    stubRunner({ exitCode: 1, stdout: '{"loggedIn":false}', stderr: "" });
+    assert.strictEqual((await claudeStatus()).state, "unauthenticated");
     assert.deepStrictEqual(getProvisionedAuthEnv("claude"), {});
   });
 
@@ -84,6 +85,40 @@ describe("claude auth status", () => {
       state: "authenticated",
       source: "host",
       detail: "credential supplied via environment",
+    });
+  });
+  test("runs the Claude CLI check when no provisioned or environment credential is available", async () => {
+    commandRunner.run = async (...args) => {
+      assert.deepStrictEqual(args, ["claude", ["auth", "status", "--json"], null, 15000]);
+      return { exitCode: 0, stdout: '{"loggedIn":true}', stderr: "" };
+    };
+    assert.deepStrictEqual(await claudeStatus(), { state: "authenticated", source: "host" });
+  });
+
+  test("a logged-out exit with a Boolean verdict is unauthenticated", async () => {
+    stubRunner({ exitCode: 1, stdout: '{"loggedIn":false,"authMethod":"none"}', stderr: "" });
+    assert.deepStrictEqual(await claudeStatus(), { state: "unauthenticated" });
+  });
+
+  test("errors and inconclusive output are unknown", async () => {
+    for (const result of [
+      new AuthProvisioningError("status timed out", "cli_timeout"),
+      { exitCode: null, stdout: '{"loggedIn":false}', stderr: "" },
+      { exitCode: 1, stdout: "invalid JSON", stderr: "" },
+      { exitCode: 1, stdout: "null", stderr: "" },
+      { exitCode: 1, stdout: '{"loggedIn":"false"}', stderr: "" },
+      { exitCode: 0, stdout: '{"loggedIn":false}', stderr: "" },
+    ]) {
+      stubRunner(result);
+      assert.strictEqual((await claudeStatus()).state, "unknown");
+    }
+  });
+
+  test("a missing Claude CLI reports an actionable detail", async () => {
+    stubRunner(Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" }));
+    assert.deepStrictEqual(await claudeStatus(), {
+      state: "unknown",
+      detail: "claude CLI not found on the service PATH",
     });
   });
 });

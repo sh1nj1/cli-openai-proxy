@@ -216,19 +216,16 @@ request naming no flow gets. The status endpoint carries the same field.
 
 `state` is `authenticated` | `unauthenticated` | `unknown`.
 
-`unknown` is not a failure. Claude Code keeps host credentials in the OS
-keychain, which the proxy cannot read, so "not provisioned through this API" is
-no evidence of being logged out — reporting it as `unauthenticated` would send a
-client into a login flow it does not need. `codex` exposes a real check and is
-therefore definitive when the CLI answers; a timed-out or externally terminated
-check returns `unknown` because it produced no authentication verdict.
+The proxy checks host credentials with `claude auth status --json` or
+`codex login status`. The CLI reads credentials from its own storage. A missing
+CLI, an interrupted check, or an inconclusive response from Claude returns
+`unknown`.
 
 A stored Claude token counts as `authenticated` only while
-`AUTH_TRUST_COMPLETION_CALLERS` is affirmative. If the operator removes that
-declaration, the token remains in memory but is withheld from completion
-children, and status returns `unknown` rather than claiming a credential that
-runs cannot use. An explicit host credential can still make the status
-`authenticated`.
+`AUTH_TRUST_COMPLETION_CALLERS` is affirmative. If that declaration is removed,
+the proxy withholds the stored token from completion children and checks the
+host's authentication state. An explicit host credential supplied through the
+environment still counts as `authenticated`.
 
 ### `POST /v1/auth/{engine}/sessions` → `201`
 

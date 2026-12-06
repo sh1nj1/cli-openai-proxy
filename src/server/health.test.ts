@@ -47,9 +47,6 @@ describe("rollupStatus", () => {
     assert.equal(rollupStatus({ a: st("authenticated"), b: st("unauthenticated") }), "degraded");
   });
 
-  // The macOS regression this whole rule exists for: claude's credential lives in
-  // the OS keychain, so a perfectly healthy host reports unknown forever. Failing
-  // closed on it would pin production at 503.
   test("unknown-only stays degraded, never down", () => {
     assert.equal(rollupStatus({ a: st("unknown") }), "degraded");
     assert.equal(rollupStatus({ a: st("unknown"), b: st("unknown") }), "degraded");
@@ -59,8 +56,8 @@ describe("rollupStatus", () => {
     assert.equal(rollupStatus({ a: st("unknown"), b: st("unauthenticated") }), "degraded");
   });
 
-  test("down requires every engine to be provably unusable", () => {
-    assert.equal(rollupStatus({ a: st("unauthenticated"), b: st("unauthenticated") }), "down");
+  test("every engine logged out still degrades", () => {
+    assert.equal(rollupStatus({ a: st("unauthenticated"), b: st("unauthenticated") }), "degraded");
   });
 
   test("an empty probe is degraded, not ok — nothing has been proven yet", () => {

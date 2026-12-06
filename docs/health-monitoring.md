@@ -1,21 +1,18 @@
 # Health & readiness monitoring
 
-Two endpoints, because "is the gateway alive?" and "can the gateway serve a
-request right now?" have different answers, different consumers, and different
-correct reactions to a failure.
+The liveness endpoint checks whether the gateway process responds. The
+readiness endpoint also reports engine authentication.
 
 | Endpoint | Answers | Consumer | Reaction to failure |
 |----------|---------|----------|---------------------|
 | `GET /health` | Is the process alive? | launchd `KeepAlive`, the docker healthcheck, systemd, the installers' post-install probe | Restart the process |
-| `GET /health/ready` | Can it actually serve a completion? | Uptime monitors, Collavre, API clients | A human re-authenticates a CLI |
+| `GET /health/ready` | Is the gateway available, and which engines are authenticated? | Uptime monitors, Collavre, API clients | Check gateway availability or re-authenticate the affected engine |
 
 Neither endpoint requires an API key, so an external monitor can poll them
 without holding a completion credential. Both send `Cache-Control: no-store`.
 
-> **Do not point a supervisor at `/health/ready`.** It reports engine state, and
-> a logged-out CLI is not something a process restart fixes — wiring it to a
-> restart policy turns one expired credential into a restart loop. That is the
-> whole reason the two paths are separate.
+Supervisors use `/health` to check the process. Engine authentication can be
+restored through the login API while the gateway continues to run.
 
 ---
 
@@ -48,8 +45,9 @@ curl -fsS http://127.0.0.1:3456/health
 
 ## `GET /health/ready` — readiness
 
-Reports whether any wrapped CLI is actually usable. Answers `200` for `ok` and
-`degraded`, and `503` for `down`.
+Reports gateway availability and summarizes engine authentication. Both `ok`
+and `degraded` return HTTP `200`, so a gateway with no logged-in engines
+remains available for authentication.
 
 ### Without an API key
 
@@ -87,10 +85,7 @@ curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:3456/health/ready |
     "ageMs": 12400,
     "stale": false,
     "items": {
-      "claude": {
-        "state": "unknown",
-        "detail": "No credential provisioned through this API. Claude Code may still be logged in on the host (credentials are kept in the OS keychain and cannot be read here)."
-      },
+      "claude": { "state": "unauthenticated" },
       "codex": { "state": "authenticated", "source": "host" },
       "codex_custom": {
         "state": "unauthenticated",
@@ -122,37 +117,22 @@ curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:3456/health/ready |
 |---------|---------|
 | `authenticated` | The engine answered, and it is logged in. |
 | `unauthenticated` | The engine answered, and it is **not** logged in. Someone must run a login flow. |
-| `unknown` | No verdict. The check timed out, the CLI is missing from the service `PATH`, or the credential is somewhere this process cannot read. |
+| `unknown` | No verdict. The check timed out, the CLI is missing from the service `PATH`, or the CLI gave an inconclusive response. |
 
 | Rollup | HTTP | Condition |
 |--------|------|-----------|
 | `ok` | 200 | Every engine is `authenticated`. |
-| `degraded` | 200 | Anything mixed, or anything `unknown`. Some engines may still serve. |
-| `down` | 503 | **Every** engine is explicitly `unauthenticated`. |
+| `degraded` | 200 | At least one engine is `unauthenticated` or `unknown`, or the first probe is still pending. |
 
-### `unknown` is not a failure — read this before alerting
-
-`503` is reserved for "every engine is *provably* unusable". `unknown` never
-contributes to it.
-
-This is not conservatism for its own sake. On macOS, Claude Code keeps its
-credential in the OS keychain, which the proxy cannot read — so a **completely
-healthy production Mac reports `claude` as `unknown` forever**. A rollup that
-failed closed on `unknown` would pin that host at `503` permanently. A `codex`
-CLI missing from the service `PATH` produces `unknown` for the same reason: no
-verdict was obtained, and sending a caller through a login flow it may not need
-is worse than saying so.
-
-**Alert on `503` (`down`), not on `degraded`.** `degraded` is the normal steady
-state for most installs. If you want to alert on a specific engine, read
-`engines.items.<engine>.state` from the authenticated response and alert on
-`unauthenticated` for the engines you actually route to.
+For engine authentication alerts, read `engines.items.<engine>.state` from the
+authenticated response and alert on `unauthenticated` for the engines you
+actually route to.
 
 ### Freshness
 
 Engine state is probed in the background and served from a snapshot, so a
 request to `/health/ready` never blocks and never spawns a CLI itself. That
-matters: `codex login status` spawns a subprocess, and an unauthenticated
+matters: the CLI status checks spawn subprocesses, and an unauthenticated
 endpoint that spawned one per request would be a denial-of-service lever.
 
 | Field | Meaning |
@@ -229,13 +209,12 @@ readinessProbe:
   failureThreshold: 3
 ```
 
-The readiness probe pulls a fully logged-out pod out of the Service without
-killing it, which is the correct behaviour: a restart would not log it back in.
+A fully logged-out pod stays in the Service so callers can still authenticate.
 
 ### External uptime monitor (over Tailscale, UptimeRobot, Checkly, …)
 
-Point it at `/health/ready` and alert on a non-2xx. `503` means every CLI needs
-a human to log it back in; nothing else produces one.
+Point it at `/health/ready` and alert when the gateway fails to return a
+successful HTTP response.
 
 ```
 URL:      https://<host>:3456/health/ready
@@ -243,8 +222,7 @@ Expect:   HTTP 2xx
 Interval: 60s
 ```
 
-If your monitor can assert on the body, alert on `"status":"down"` rather than
-on the absence of `"status":"ok"` — `degraded` is a normal healthy-enough state.
+Use the authenticated response to monitor the specific engines you need.
 
 ### Client-side pre-flight
 
@@ -263,10 +241,8 @@ const usable = Object.entries(health.engines?.items ?? {})
   .map(([engine]) => engine);
 ```
 
-Filtering out only `unauthenticated` — rather than keeping only
-`authenticated` — is deliberate: an `unknown` engine very often works (see
-above), and excluding it would make a healthy macOS host look like it has no
-Claude.
+An engine with state `unknown` can still serve completions if the status check
+could not determine whether it was logged in.
 
 ### launchd / systemd
 
@@ -280,16 +256,15 @@ Linux sections of the [README](../README.md).
 
 | Symptom | Cause | Fix |
 |---------|-------|-----|
-| `/health/ready` returns `503` | Every engine is explicitly logged out | Log in via `/auth` or `/v1/auth/{engine}/sessions` |
+| All engines are `unauthenticated` | All engines are logged out | Log in via `/auth` or `/v1/auth/{engine}/sessions` |
 | `items` is `{}`, `probedAt` is `null` | First call since restart; probe was kicked by this request | Poll again in a few seconds |
-| `claude` is permanently `unknown` on macOS | Its credential is in the OS keychain, unreadable from the proxy | Expected. Provision a token through `/v1/auth/claude/sessions` if you want a provable state |
+| `claude` is `unknown` | The CLI status check gave no verdict | Run `claude auth status --json` as the service user |
 | `codex` is `unknown` with `codex CLI not found on the service PATH` | The service's `PATH` lacks the CLI | Rerun the installer after adding the install directory to `PATH` |
 | Response has no `engines.items` | The request carried no valid API key | Send `Authorization: Bearer <API_KEYS value>` |
 | `engines.mode` is `per-user` | Per-user worker routing is active | Use `/v1/auth/{engine}/status` with a user identity |
 
 ## See also
 
-- [Remote CLI auth provisioning](cli-auth-provisioning.md) — the login flows a
-  `503` tells you to run
+- [Remote CLI auth provisioning](cli-auth-provisioning.md)
 - [Per-user Linux workers](linux-user-workers.md)
 - [Docker deployment](docker.md)

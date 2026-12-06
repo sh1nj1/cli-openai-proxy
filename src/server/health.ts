@@ -26,7 +26,7 @@ const PROBE_TTL_MS = 30_000;
  */
 const PROBE_TIMEOUT_MS = 20_000;
 
-export type ReadyStatus = "ok" | "degraded" | "down";
+export type ReadyStatus = "ok" | "degraded";
 
 export interface EngineHealth {
   /** null until the first probe lands — see `stale`. */
@@ -72,8 +72,7 @@ async function probeEngine(engine: string): Promise<EngineAuthStatus> {
 }
 
 /**
- * Single-flight: `codex login status` spawns a subprocess, so N concurrent
- * readers of an unauthenticated endpoint must still cost exactly one spawn.
+ * Single-flight: concurrent health readers share one subprocess probe per CLI.
  */
 function refresh(): Promise<void> {
   if (inFlight) return inFlight;
@@ -138,19 +137,10 @@ export async function warmEngineProbe(): Promise<void> {
   await refresh();
 }
 
-/**
- * `unknown` is not a failure. `claudeStatus()` returns it on every healthy macOS
- * host, because the credential is in the OS keychain and cannot be read from
- * here — failing closed on it would leave a working production host permanently
- * at 503. So 503 is reserved for "every engine is provably unusable", and
- * anything less certain answers 200 and lets the body carry the nuance.
- */
+/** The gateway can accept login requests even when every engine needs credentials. */
 export function rollupStatus(items: Record<string, EngineAuthStatus>): ReadyStatus {
-  const states = Object.values(items).map(s => s.state);
-  if (states.length === 0) return "degraded";
-  if (states.every(s => s === "unauthenticated")) return "down";
-  if (states.every(s => s === "authenticated")) return "ok";
-  return "degraded";
+  const states = Object.values(items);
+  return states.length > 0 && states.every(s => s.state === "authenticated") ? "ok" : "degraded";
 }
 
 export function countReady(items: Record<string, EngineAuthStatus>): number {
