@@ -1,6 +1,6 @@
 {
   "name": "cli-openai-proxy",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "OpenAI-compatible API for Claude Code and Codex, with outbound-only reverse tunneling and automated gateway setup for Collavre or any compatible app.",
   "type": "module",
   "main": "dist/index.js",
