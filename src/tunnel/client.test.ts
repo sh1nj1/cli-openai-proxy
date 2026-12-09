@@ -377,6 +377,7 @@ describe("TunnelClient", () => {
 
   it("caps concurrency and never runs a redelivered job twice", async () => {
     const c = client(tokenConfig({ maxConcurrency: 1 }));
+    assert.equal(c.maxConcurrency, 1, "reported as runtime slots.max");
     collavre.enqueue({ id: "slow", method: "GET", path: "/health/ready" });
     await c.start();
     await collavre.waitFor(() => c.activeJobs === 1);

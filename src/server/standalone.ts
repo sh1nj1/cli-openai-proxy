@@ -17,6 +17,7 @@ import { userWorkerModeEnabled } from "../config.js";
 import { createPlatformProvisioner } from "../isolation/provisioner-client.js";
 import { UserWorkerProxy } from "../isolation/worker-proxy.js";
 import { captureTunnelSecrets, prepareTunnelFromEnv } from "../tunnel/index.js";
+import { setRuntimeSlotsMax } from "./runtime-manifest.js";
 
 const DEFAULT_PORT = 3456;
 
@@ -50,6 +51,8 @@ async function main(): Promise<void> {
     process.exit(1);
   });
   const security = initializeGatewaySecurity(perUserWorkers);
+  // Direct mode has no concurrency bound, so slots.max stays null there.
+  if (tunnel) setRuntimeSlotsMax(tunnel.maxConcurrency);
 
   // Preflight. Claude CLI / auth are non-fatal: the proxy also serves
   // non-Claude adapter models (e.g. paperclip/codex_local),

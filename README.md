@@ -284,6 +284,7 @@ The same transport is available to other apps implementing the
 | `USER_WORKER_PROVISIONER_ENDPOINT` | platform default | Provisioner Unix socket or Windows Named Pipe |
 | `COLLAVRE_URL` | *(unset)* | Enables the [reverse tunnel](docs/reverse-tunnel.md) to this Collavre |
 | `COLLAVRE_REGISTRATION_TOKEN` | *(unset)* | One-time token exchanged for the tunnel credential on first start |
+| `RUNTIME_LABELS` | *(unset)* | Comma-separated capability labels (e.g. `ios-build,gpu`) reported in the [runtime manifest](docs/health-monitoring.md#runtime-manifest). Lowercased; only `[a-z0-9-]{1,32}` kept, max 16 |
 | `TIMEOUT` | `0` (none) | Per-request ceiling in ms |
 | `DEBUG` | *(unset)* | Verbose logging |
 

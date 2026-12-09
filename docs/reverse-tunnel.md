@@ -119,7 +119,8 @@ mode (`USER_WORKER_MODE`) is a host setup and stays an explicit setting.
 | `COLLAVRE_URL` | *(unset)* | Collavre origin to dial. Unset = tunnel off |
 | `COLLAVRE_REGISTRATION_TOKEN` | *(unset)* | One-time token exchanged for a credential on first start |
 | `TUNNEL_CREDENTIAL_FILE` | `~/.cli-openai-proxy/tunnel-credential.json` | Where an exchanged credential is kept (mount a volume in containers) |
-| `TUNNEL_MAX_CONCURRENCY` | `4` (max 64) | Jobs run at once |
+| `TUNNEL_MAX_CONCURRENCY` | `4` (max 64) | Jobs run at once; also reported as `runtime.slots.max` |
+| `RUNTIME_LABELS` | *(unset)* | Capability labels (e.g. `ios-build,gpu`) reported in `runtime.labels` |
 | `TUNNEL_ALLOW_INSECURE` | *(unset)* | Allow `http://` to a non-loopback Collavre (trusted networks only) |
 
 `COLLAVRE_REGISTRATION_TOKEN` is a proxy-only secret: it is removed from the
@@ -194,6 +195,27 @@ the local server:
 Hop-by-hop, `Host`, `Content-Length` and `X-Forwarded-*` headers are dropped;
 everything else (including `Authorization` and identity headers) is passed on,
 so the proxy's own auth applies unchanged.
+
+### Runtime manifest and per-call headers
+
+Collavre learns what each gateway can run from two relayed responses; nothing
+extra is sent on the tunnel itself.
+
+- **`GET /health/ready`** with an `AUTH_ADMIN_KEYS` credential returns a `runtime`
+  object (OS family/major/arch, CPU count, RAM bucket, engine CLI versions,
+  installed toolchains, `RUNTIME_LABELS`, and `slots`). In tunnel mode
+  `slots.max` is `TUNNEL_MAX_CONCURRENCY` and `slots.active` the completions in
+  flight. It contains no hostname, username or path. Field rules are in
+  [health-monitoring.md](health-monitoring.md#runtime-manifest).
+- **`/v1/chat/completions`** responses carry `X-Runtime-Engine` and, when known,
+  `X-Runtime-Engine-Version`. They are ordinary response headers, so the `head`
+  event relays them (names lowercased, like every relayed header):
+
+```json
+{ "seq": 0, "type": "head", "status": 200,
+  "headers": { "content-type": "text/event-stream",
+               "x-runtime-engine": "claude", "x-runtime-engine-version": "2.1.3" } }
+```
 
 ### `POST /gateway_tunnel/jobs/:id/events`
 

@@ -1547,3 +1547,66 @@ test("gateway removes the readiness timeout after worker response headers", { ti
     await rm(socketPath, { force: true });
   }
 });
+
+test("gateway passes the worker's runtime engine headers through unchanged", async () => {
+  const socketPath = `/tmp/cap-worker-${randomUUID().slice(0, 8)}.sock`;
+  const worker = http.createServer((request, response) => {
+    let raw = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { raw += chunk; });
+    request.on("end", () => {
+      const stream = JSON.parse(raw).stream === true;
+      if (stream) {
+	// The worker flushes the SSE head before the first event, as the route does.
+	response.writeHead(200, {
+	  "content-type": "text/event-stream",
+	  "x-runtime-engine": "codex",
+	  "x-runtime-engine-version": "0.61.0",
+	});
+	response.flushHeaders();
+	response.write("data: {}\n\n");
+	response.end("data: [DONE]\n\n");
+      } else {
+	response.writeHead(200, {
+	  "content-type": "application/json",
+	  "x-runtime-engine": "claude",
+	  "x-runtime-engine-version": "2.1.3",
+	});
+	response.end("{}");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => worker.listen(socketPath, resolve));
+  const provisioner: WorkerProvisioner = {
+    async ensureWorker() {
+      return { accountName: "cap_0123456789abcdef0123", endpoint: { kind: "unix", address: socketPath } };
+    },
+  };
+  process.env.USER_API_KEYS = JSON.stringify([
+    { key: "user-key-12345678", tenantId: "tenant-a", userId: "user-a" },
+  ]);
+  const gateway = createApp({ userWorkerProxy: new UserWorkerProxy(provisioner) }).listen(0);
+  await new Promise<void>((resolve) => gateway.once("listening", resolve));
+  try {
+    const port = (gateway.address() as AddressInfo).port;
+    const call = (stream: boolean) => fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: "Bearer user-key-12345678", "content-type": "application/json" },
+      body: JSON.stringify({ stream, messages: [{ role: "user", content: "hi" }] }),
+    });
+
+    const plain = await call(false);
+    assert.equal(plain.headers.get("x-runtime-engine"), "claude");
+    assert.equal(plain.headers.get("x-runtime-engine-version"), "2.1.3");
+    assert.equal(await plain.text(), "{}");
+
+    const streamed = await call(true);
+    assert.equal(streamed.headers.get("x-runtime-engine"), "codex");
+    assert.equal(streamed.headers.get("x-runtime-engine-version"), "0.61.0");
+    assert.match(await streamed.text(), /\[DONE\]/);
+  } finally {
+    await new Promise<void>((resolve) => gateway.close(() => resolve()));
+    await new Promise<void>((resolve) => worker.close(() => resolve()));
+    await rm(socketPath, { force: true });
+  }
+});

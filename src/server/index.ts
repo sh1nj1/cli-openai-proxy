@@ -15,6 +15,7 @@ import {
   handleUsageRecent,
 } from "./routes.js";
 import { HEALTH_PATH, HEALTH_READY_PATH } from "./health.js";
+import { startRuntimeManifest, stopRuntimeManifest, trackInFlightCompletion } from "./runtime-manifest.js";
 import { initAuth, authMiddleware } from "./auth.js";
 import {
   AUTH_PROVISIONING_PREFIX,
@@ -269,7 +270,9 @@ export function createApp(config: AppConfig = {}): Express {
   app.get(HEALTH_READY_PATH, handleHealthReady);
   if (role === "gateway") app.get(AUTH_UI_PATH, handleAuthUi);
   app.get("/v1/models", handleModels);
-  app.post("/v1/chat/completions", ...scoped(handleChatCompletions));
+  // Counted here rather than in the handler so a per-user gateway's slots
+  // include the calls it forwards to workers.
+  app.post("/v1/chat/completions", trackInFlightCompletion, ...scoped(handleChatCompletions));
   app.get("/v1/usage", ...scoped(handleUsage));
   app.get("/v1/usage/recent", ...scoped(handleUsageRecent));
 
@@ -332,6 +335,9 @@ export async function startServer(config: ServerConfig): Promise<Server> {
   }
 
   const app = createApp({ role, userWorkerProxy });
+  // Background only: /health/ready serves whatever snapshot exists. A worker
+  // just needs its engine versions for the per-call runtime headers.
+  startRuntimeManifest({ tools: role !== "worker" });
 
   return new Promise((resolve, reject) => {
     serverInstance = createServer(app);
@@ -387,6 +393,7 @@ export async function stopServer(): Promise<void> {
   // Auth sessions live in module state, not on the listener. Cancelling the
   // current set also unblocks an in-flight submit that close() is draining.
   resetSessions();
+  stopRuntimeManifest();
 
   // Also module state: the refetch timer and registered manifest URL would
   // otherwise survive into (and act during) the next startServer().

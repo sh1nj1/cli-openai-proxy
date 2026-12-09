@@ -21,10 +21,12 @@ import type { OpenAIChatRequest } from "../types/openai.js";
 import { formatToolEvent, type ToolEvent } from "../adapter/tool-events.js";
 import type { ClaudeCliResult, ClaudeCliStreamEvent } from "../types/claude-cli.js";
 import { usageTracker, displayCostUsd } from "../usage/tracker.js";
+import { requestHasAdminKey } from "./auth-routes.js";
 import { isAuthEnabled, requestIsTrusted } from "./auth.js";
 import { authAdminEnabled } from "./auth-routes.js";
 import { provisionEnabled } from "../provision/sync.js";
 import { countReady, engineHealth, rollupStatus } from "./health.js";
+import { ENGINE_NAME_RE, engineVersion, runtimeManifest } from "./runtime-manifest.js";
 import { PKG_VERSION, getTimeoutMs, KEEPALIVE_INTERVAL_MS } from "../config.js";
 import { AUTH_UI_AVAILABLE_HEADER } from "../isolation/worker-protocol.js";
 import { AUTH_UI_PATH } from "./auth-ui.js";
@@ -85,6 +87,21 @@ export function parseServiceTier(value: unknown): boolean | undefined | "invalid
   return Object.hasOwn(SERVICE_TIER_FAST_MODE, tier) ? SERVICE_TIER_FAST_MODE[tier] : "invalid";
 }
 
+export const RUNTIME_ENGINE_HEADER = "X-Runtime-Engine";
+export const RUNTIME_ENGINE_VERSION_HEADER = "X-Runtime-Engine-Version";
+
+/**
+ * Names the engine that ran this call and, when the cached runtime manifest
+ * knows it, that engine CLI's version. Under per-user routing this runs in the
+ * worker (the process that ran the call) and the gateway passes it through.
+ */
+function setRuntimeEngineHeaders(res: Response, engine: string | undefined): void {
+  if (!engine || !ENGINE_NAME_RE.test(engine)) return;
+  res.setHeader(RUNTIME_ENGINE_HEADER, engine);
+  const version = engineVersion(engine);
+  if (version) res.setHeader(RUNTIME_ENGINE_VERSION_HEADER, version);
+}
+
 /**
  * Handle POST /v1/chat/completions
  *
@@ -128,7 +145,8 @@ export async function handleChatCompletions(
 
     // service_tier only drives Codex Fast mode, so only codex_local runs validate
     // it. Other adapters ignore the field, as they did before it was supported.
-    const isCodexLocal = resolvePaperclipModel(requestedModel)?.spec.adapterType === "codex_local";
+    const resolvedModel = resolvePaperclipModel(requestedModel);
+    const isCodexLocal = resolvedModel?.spec.adapterType === "codex_local";
     const serviceTier = isCodexLocal ? parseServiceTier(body.service_tier) : undefined;
     if (serviceTier === "invalid") {
       res.status(400).json({
@@ -149,6 +167,8 @@ export async function handleChatCompletions(
       // Convert to CLI input format
       const cliInput = openaiToCli({ ...body, messages: preparedMessages });
       const subprocess = runnerFactory.create(requestedModel, { codexFastMode: serviceTier });
+      // Set before either branch so the streaming path's flushHeaders() carries them.
+      setRuntimeEngineHeaders(res, resolvedModel?.spec.authEngine);
 
       if (stream) {
         await handleStreamingResponse(req, res, subprocess, cliInput, requestId, requestedModel, startTime, cliInput.jsonMode, body.stream_options?.include_usage === true, surfaceTools);
@@ -699,7 +719,8 @@ export function handleHealth(req: Request, res: Response): void {
  */
 export function handleHealthReady(req: Request, res: Response): void {
   res.set("Cache-Control", "no-store");
-  const detailed = requestIsTrusted(req);
+  const admin = requestHasAdminKey(req);
+  const detailed = admin || requestIsTrusted(req);
   const perUser = req.app?.locals.userWorkerRouting === true;
 
   // Under per-user routing the engines live in each worker's HOME, so probing
@@ -713,7 +734,9 @@ export function handleHealthReady(req: Request, res: Response): void {
         note: "Engine credentials are per user; ask /v1/auth/:engine/status with your identity.",
       },
     };
-    res.json(detailed ? { ...body, ...identity(req), features: featureFlags(true), usage: usageTotals() } : body);
+    res.json(detailed
+      ? { ...body, ...identity(req), features: featureFlags(true), usage: usageTotals(), ...(admin ? runtimeField() : {}) }
+      : body);
     return;
   }
 
@@ -740,7 +763,17 @@ export function handleHealthReady(req: Request, res: Response): void {
     },
     features: featureFlags(false),
     usage: usageTotals(),
+    ...(admin ? runtimeField() : {}),
   });
+}
+
+/**
+ * Trusted callers only. Served from the cached snapshot so a slow probe never
+ * slows a health check; absent until the first collection lands.
+ */
+function runtimeField(): { runtime?: ReturnType<typeof runtimeManifest> } {
+  const runtime = runtimeManifest();
+  return runtime ? { runtime } : {};
 }
 
 function roleOf(req: Request): string {
