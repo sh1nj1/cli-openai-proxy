@@ -107,6 +107,11 @@ export class TunnelClient {
     this.maxUploadAttempts = deps.maxUploadAttempts ?? 5;
   }
 
+  /** Jobs run at once (TUNNEL_MAX_CONCURRENCY); reported as runtime `slots.max`. */
+  get maxConcurrency(): number {
+    return this.config.maxConcurrency;
+  }
+
   /**
    * Resolves a credential (registering if needed) and fetches the gateway
    * settings Collavre hands out. Runs before the local server starts so its

@@ -103,9 +103,66 @@ curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:3456/health/ready |
     "totalRequests": 1420,
     "failedRequests": 3,
     "lastRequestAt": "2026-09-08T18:39:11.000Z"
+  },
+  "runtime": {
+    "schema": 1,
+    "collectedAt": "2026-09-08T18:30:00.000Z",
+    "os": { "family": "macos", "version": "15", "arch": "arm64" },
+    "cpuCount": 10,
+    "memoryGb": "32-64",
+    "engines": { "claude": "2.1.3", "codex": "0.61.0", "codex_custom": "0.61.0" },
+    "tools": { "xcode": "16.2", "git": "2.47.1", "node": "22.11.0" },
+    "labels": ["ios-build"],
+    "slots": { "active": 1, "max": 4 }
   }
 }
 ```
+
+### Runtime manifest
+
+The `runtime` object describes the machine, so a scheduler such as Collavre can
+pick a gateway that has the engines and toolchains a task needs. It is sent
+**only** in the API-key response (host and per-user mode alike); the
+unauthenticated summary never includes it. It never contains a hostname,
+username, path, IP address or serial number.
+
+| Field | Meaning |
+|-------|---------|
+| `schema` | Integer, currently `1`. |
+| `collectedAt` | When the cached snapshot was taken. |
+| `os.family` | `macos`, `linux`, `windows` or `other`. |
+| `os.version` | Major version only. macOS: product version (`15`); Linux: kernel major; Windows: NT major. Omitted if unknown. |
+| `os.arch` | `arm64`, `x64` or `other`. |
+| `cpuCount` | Logical CPUs available to the process (1–1024). |
+| `memoryGb` | Total RAM bucket: `<8`, `8-16`, `16-32`, `32-64`, `64-128`, `128+`. Lower bound inclusive; a total within 8% under a boundary counts as reaching it (firmware/kernel-reserved memory). |
+| `engines` | Every registered engine (`claude`, `codex`, `codex_custom`, …) mapped to its CLI's `--version`, or `null` when the CLI is missing or did not answer. `codex_custom` runs the `codex` binary, so it reports the same version. |
+| `tools` | Installed toolchains only (missing ones are omitted), from the fixed set `xcode`, `git`, `node`, `python` (`python3`), `ruby`, `docker`, `swift`, `java`, `go`, `rust` (`rustc`). `xcode` is reported only if both `xcodebuild -version` and `xcode-select -p` succeed. |
+| `labels` | From `RUNTIME_LABELS` (comma-separated): trimmed, lowercased, only `^[a-z0-9-]{1,32}$` kept, deduped, at most 16. |
+| `slots.active` | `/v1/chat/completions` requests in flight right now (computed per request). |
+| `slots.max` | `TUNNEL_MAX_CONCURRENCY` when the [reverse tunnel](reverse-tunnel.md) is on; `null` in direct mode, which has no concurrency limit. |
+
+Collection runs at startup and every 10 minutes in the background, using a
+fixed table of commands run with `execFile` (no shell), each killed after 2
+seconds. Only a parsed version string is kept from any output. A health request
+never waits for or triggers a collection: it serves the cached snapshot, and
+`runtime` is absent until the first collection finishes (a second or two after
+start). Under per-user routing the gateway collects it under its own service
+user; the engines a user's worker runs may differ if their `PATH` does.
+
+### Per-call runtime headers
+
+Every `/v1/chat/completions` response, streaming or not, carries:
+
+| Header | Value |
+|--------|-------|
+| `X-Runtime-Engine` | Engine that ran the call: `claude`, `codex` or `codex_custom` |
+| `X-Runtime-Engine-Version` | That engine CLI's version from the runtime snapshot; omitted when unknown |
+
+For a streamed call the headers are set before the SSE head is flushed, so they
+arrive with the `200` before the first event. Under per-user routing the worker
+that ran the call sets them and the gateway passes them through unchanged. A
+request rejected before an engine is chosen (bad JSON, unknown model) has
+neither header.
 
 ---
 
@@ -262,6 +319,8 @@ Linux sections of the [README](../README.md).
 | `codex` is `unknown` with `codex CLI not found on the service PATH` | The service's `PATH` lacks the CLI | Rerun the installer after adding the install directory to `PATH` |
 | Response has no `engines.items` | The request carried no valid API key | Send `Authorization: Bearer <API_KEYS value>` |
 | `engines.mode` is `per-user` | Per-user worker routing is active | Use `/v1/auth/{engine}/status` with a user identity |
+| Authenticated response has no `runtime` | First collection since restart has not finished | Poll again in a few seconds |
+| `runtime.engines.<engine>` is `null` | The CLI is missing from the service `PATH`, or `--version` took over 2 s | Run `<cli> --version` as the service user |
 
 ## See also
 
