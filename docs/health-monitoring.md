@@ -120,7 +120,7 @@ curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:3456/health/ready |
 
 ### Runtime manifest
 
-The `runtime` object describes the machine, so a scheduler such as Collavre can
+Only callers with an `AUTH_ADMIN_KEYS` credential receive the `runtime` object. It describes the machine, so a scheduler such as Collavre can
 pick a gateway that has the engines and toolchains a task needs. It is sent
 **only** in the API-key response (host and per-user mode alike); the
 unauthenticated summary never includes it. It never contains a hostname,

@@ -201,7 +201,7 @@ so the proxy's own auth applies unchanged.
 Collavre learns what each gateway can run from two relayed responses; nothing
 extra is sent on the tunnel itself.
 
-- **`GET /health/ready`** with the admin or completion key returns a `runtime`
+- **`GET /health/ready`** with an `AUTH_ADMIN_KEYS` credential returns a `runtime`
   object (OS family/major/arch, CPU count, RAM bucket, engine CLI versions,
   installed toolchains, `RUNTIME_LABELS`, and `slots`). In tunnel mode
   `slots.max` is `TUNNEL_MAX_CONCURRENCY` and `slots.active` the completions in

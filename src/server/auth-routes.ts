@@ -57,6 +57,11 @@ function fail(res: Response, status: number, message: string, code: string, type
   res.status(status).json({ error: { message, type, code } });
 }
 
+export function requestHasAdminKey(req: Request): boolean {
+  const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
+  return adminKeys?.has(token) ?? false;
+}
+
 /**
  * Gate for every /v1/auth route. Answers 404 (not 401) when disabled: an
  * operator who never opted in should not even advertise that the surface exists.
@@ -66,8 +71,7 @@ export function authAdminMiddleware(req: Request, res: Response, next: NextFunct
     fail(res, 404, "Auth provisioning is disabled. Set AUTH_ADMIN_KEYS to enable it.", "auth_provisioning_disabled");
     return;
   }
-  const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
-  if (!token || !adminKeys.has(token)) {
+  if (!requestHasAdminKey(req)) {
     fail(res, 401, "Invalid or missing auth-admin key", "invalid_admin_key", "authentication_error");
     return;
   }

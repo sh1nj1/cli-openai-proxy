@@ -73,6 +73,7 @@ describe("health endpoints", () => {
     resetEngineProbe();
     resetCapturedProxySecrets();
     delete process.env.API_KEYS;
+    delete process.env.AUTH_ADMIN_KEYS;
     engineRegistry.resolve = savedResolve;
     engineRegistry.ids = savedIds;
   });
@@ -176,15 +177,16 @@ describe("health endpoints", () => {
       server.close();
     }
   });
-  test("a trusted caller gets the runtime manifest with live slots", async () => {
+  test("an admin caller gets the runtime manifest with live slots", async () => {
     process.env.API_KEYS = "sk-health-runtime";
+    process.env.AUTH_ADMIN_KEYS = "sk-health-admin";
     stubEngines({ claude: "authenticated" });
     await warmEngineProbe();
     await seedRuntime();
     setRuntimeSlotsMax(4);
     await serve(async base => {
       const body = await jsonOf(await fetch(`${base}/health/ready`, {
-        headers: { Authorization: "Bearer sk-health-runtime" },
+        headers: { Authorization: "Bearer sk-health-admin" },
       }));
       assert.equal(body.runtime.schema, 1);
       assert.match(body.runtime.collectedAt, /^\d{4}-\d\d-\d\dT/);
@@ -194,6 +196,11 @@ describe("health endpoints", () => {
       assert.deepEqual(body.runtime.engines, { claude: "2.1.3" });
       assert.deepEqual(body.runtime.tools, { git: "2.47.1" });
       assert.deepEqual(body.runtime.slots, { active: 0, max: 4 });
+      const completion = await jsonOf(await fetch(`${base}/health/ready`, {
+        headers: { Authorization: "Bearer sk-health-runtime" },
+      }));
+      assert.equal(completion.engines.mode, "host");
+      assert.equal("runtime" in completion, false);
     });
   });
 
@@ -218,8 +225,9 @@ describe("health endpoints", () => {
     });
   });
 
-  test("per-user mode includes runtime for a trusted caller only", async () => {
+  test("per-user mode includes runtime for an admin caller only", async () => {
     process.env.API_KEYS = "sk-health-runtime-per-user";
+    process.env.AUTH_ADMIN_KEYS = "sk-health-admin-per-user";
     stubEngines({ claude: "authenticated" });
     await seedRuntime();
     const app = createApp();
@@ -229,7 +237,7 @@ describe("health endpoints", () => {
       await new Promise<void>(resolve => server.once("listening", () => resolve()));
       const { port } = server.address() as AddressInfo;
       const trusted = await jsonOf(await fetch(`http://127.0.0.1:${port}/health/ready`, {
-        headers: { Authorization: "Bearer sk-health-runtime-per-user" },
+        headers: { Authorization: "Bearer sk-health-admin-per-user" },
       }));
       assert.equal(trusted.engines.mode, "per-user");
       assert.equal(trusted.runtime.schema, 1);

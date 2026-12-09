@@ -21,6 +21,7 @@ import type { OpenAIChatRequest } from "../types/openai.js";
 import { formatToolEvent, type ToolEvent } from "../adapter/tool-events.js";
 import type { ClaudeCliResult, ClaudeCliStreamEvent } from "../types/claude-cli.js";
 import { usageTracker, displayCostUsd } from "../usage/tracker.js";
+import { requestHasAdminKey } from "./auth-routes.js";
 import { isAuthEnabled, requestIsTrusted } from "./auth.js";
 import { authAdminEnabled } from "./auth-routes.js";
 import { provisionEnabled } from "../provision/sync.js";
@@ -718,7 +719,8 @@ export function handleHealth(req: Request, res: Response): void {
  */
 export function handleHealthReady(req: Request, res: Response): void {
   res.set("Cache-Control", "no-store");
-  const detailed = requestIsTrusted(req);
+  const admin = requestHasAdminKey(req);
+  const detailed = admin || requestIsTrusted(req);
   const perUser = req.app?.locals.userWorkerRouting === true;
 
   // Under per-user routing the engines live in each worker's HOME, so probing
@@ -733,7 +735,7 @@ export function handleHealthReady(req: Request, res: Response): void {
       },
     };
     res.json(detailed
-      ? { ...body, ...identity(req), features: featureFlags(true), usage: usageTotals(), ...runtimeField() }
+      ? { ...body, ...identity(req), features: featureFlags(true), usage: usageTotals(), ...(admin ? runtimeField() : {}) }
       : body);
     return;
   }
@@ -761,7 +763,7 @@ export function handleHealthReady(req: Request, res: Response): void {
     },
     features: featureFlags(false),
     usage: usageTotals(),
-    ...runtimeField(),
+    ...(admin ? runtimeField() : {}),
   });
 }
 
