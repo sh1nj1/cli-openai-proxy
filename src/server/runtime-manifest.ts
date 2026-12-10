@@ -250,7 +250,7 @@ async function collectTools(): Promise<Partial<Record<ToolName, string>>> {
 
 async function collectGpus(family: OsFamily): Promise<RuntimeGpu[]> {
   if (family === "macos") {
-    const output = await runProbe("system_profiler", ["SPDisplaysDataType", "-json"]);
+    const output = await runProbe("/usr/sbin/system_profiler", ["SPDisplaysDataType", "-json"]);
     if (!output) return [];
 
     try {
