@@ -145,7 +145,7 @@ describe("collectRuntimeSnapshot", () => {
     assert.ok(calls.length > 0);
     const allowed = new Set([
       "sw_vers",
-      "system_profiler",
+      "/usr/sbin/system_profiler",
       ...Object.values(ENGINE_CLI_COMMANDS).map(c => c.file),
       ...Object.values(TOOL_COMMANDS).flat().map(c => c.file),
     ]);
@@ -449,7 +449,7 @@ describe("cache, refresh timer and slots", () => {
 test("reports macOS GPU models without display metadata", async () => {
   fakeHost();
   fakeExec({
-    "system_profiler SPDisplaysDataType -json": JSON.stringify({
+    "/usr/sbin/system_profiler SPDisplaysDataType -json": JSON.stringify({
       SPDisplaysDataType: [
         { sppci_model: "Apple M1 Max", spdisplays_ndrvs: [{ serial: "private" }] },
         { _name: "invalid;field=1" },
@@ -474,7 +474,7 @@ test("reports NVIDIA GPU models and available VRAM on Linux and Windows", async 
 
 test("omits GPU facts when the probe returns malformed JSON or is unsupported", async () => {
   fakeHost();
-  fakeExec({ "system_profiler SPDisplaysDataType -json": "malformed" });
+  fakeExec({ "/usr/sbin/system_profiler SPDisplaysDataType -json": "malformed" });
   assert.equal((await collectRuntimeSnapshot()).gpus, undefined);
   fakeHost({ platform: () => "freebsd" });
   assert.equal((await collectRuntimeSnapshot()).gpus, undefined);

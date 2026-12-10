@@ -295,6 +295,6 @@ Responses:
 
 The trusted readiness runtime manifest can include an optional `gpus` array
 with up to 16 GPU models and `vramMiB` when dedicated memory is available.
-The proxy probes macOS with `system_profiler SPDisplaysDataType -json` and
+The proxy probes macOS with `/usr/sbin/system_profiler SPDisplaysDataType -json` and
 NVIDIA GPUs on Linux and Windows with `nvidia-smi`. GPU facts are omitted if
 the probe is unavailable or returns no usable data.
