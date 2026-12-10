@@ -8,7 +8,7 @@
  * REFRESH_INTERVAL_MS on an unref'd timer; readers get the cached snapshot and
  * only `slots` is computed live. Every probe is a fixed entry in the command
  * tables below, run with execFile (no shell) and killed after
- * COMMAND_TIMEOUT_MS. Only a parsed version string ever leaves a probe: raw
+ * COMMAND_TIMEOUT_MS. Only validated facts leave a probe: raw
  * output, hostnames, usernames and paths are never stored or reported.
  */
 
@@ -43,12 +43,20 @@ export const TOOL_NAMES = [
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
+interface RuntimeGpu {
+  model: string;
+  vramMiB?: number;
+}
+
+const GPU_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9 .()+_-]{0,79}(?![\s\S])/;
+
 export interface RuntimeSnapshot {
   schema: number;
   collectedAt: string;
   os: { family: OsFamily; version?: string; arch: OsArch };
   cpuCount: number;
   memoryGb: MemoryBucket;
+  gpus?: RuntimeGpu[];
   engines: Record<string, string | null>;
   tools: Partial<Record<ToolName, string>>;
   labels: string[];
@@ -240,6 +248,33 @@ async function collectTools(): Promise<Partial<Record<ToolName, string>>> {
   return tools;
 }
 
+async function collectGpus(family: OsFamily): Promise<RuntimeGpu[]> {
+  if (family === "macos") {
+    const output = await runProbe("system_profiler", ["SPDisplaysDataType", "-json"]);
+    if (!output) return [];
+
+    try {
+      const displays: unknown = JSON.parse(output)?.SPDisplaysDataType;
+      if (!Array.isArray(displays)) return [];
+      return displays.flatMap(display => {
+        const model: unknown = display?.sppci_model ?? display?._name;
+        return typeof model === "string" && GPU_MODEL_RE.test(model) ? [{ model }] : [];
+      }).slice(0, MAX_ENTRIES);
+    } catch {
+      return [];
+    }
+  }
+
+  if (family !== "linux" && family !== "windows") return [];
+  const output = await runProbe("nvidia-smi", ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
+  return (output ?? "").split(/\r?\n/).flatMap(line => {
+    const [model, memory, ...extra] = line.split(",").map(value => value.trim());
+    if (!model || !memory || extra.length || !GPU_MODEL_RE.test(model)) return [];
+    const vramMiB = /^[0-9]+$/.test(memory) ? Number(memory) : 0;
+    return [vramMiB >= 1 && vramMiB <= 1_048_576 ? { model, vramMiB } : { model }];
+  }).slice(0, MAX_ENTRIES);
+}
+
 // ---------------------------------------------------------------------------
 // Host facts
 // ---------------------------------------------------------------------------
@@ -332,10 +367,11 @@ export interface CollectOptions {
 export async function collectRuntimeSnapshot(options: CollectOptions = {}): Promise<RuntimeSnapshot> {
   const deps = runtimeManifestDeps;
   const family = osFamily(deps.platform());
-  const [version, engines, tools] = await Promise.all([
+  const [version, engines, tools, gpus] = await Promise.all([
     collectOsVersion(family),
     collectEngines(),
     options.tools === false ? Promise.resolve({}) : collectTools(),
+    collectGpus(family),
   ]);
   return {
     schema: RUNTIME_SCHEMA,
@@ -343,6 +379,7 @@ export async function collectRuntimeSnapshot(options: CollectOptions = {}): Prom
     os: { family, ...(version ? { version } : {}), arch: osArch(deps.arch()) },
     cpuCount: clampCpuCount(deps.cpuCount()),
     memoryGb: memoryBucket(deps.totalMemBytes()),
+    ...(gpus.length ? { gpus } : {}),
     engines,
     tools,
     labels: parseRuntimeLabels(deps.env()[RUNTIME_LABELS_VAR]),
