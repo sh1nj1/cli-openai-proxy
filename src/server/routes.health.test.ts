@@ -17,11 +17,14 @@ import {
 } from "./runtime-manifest.js";
 
 const savedExecFile = runtimeManifestDeps.execFile;
+const savedPlatform = runtimeManifestDeps.platform;
 
 /** Seeds the runtime snapshot from canned CLI output instead of the host's real binaries. */
 async function seedRuntime(): Promise<void> {
+  runtimeManifestDeps.platform = () => "linux";
   const outputs: Record<string, string> = {
     "claude --version": "2.1.3 (Claude Code)",
+    "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits": "NVIDIA RTX 4090, 24576",
     "git --version": "git version 2.47.1",
   };
   runtimeManifestDeps.execFile = ((file, args, _options, callback) => {
@@ -70,6 +73,7 @@ describe("health endpoints", () => {
   afterEach(() => {
     resetRuntimeManifest();
     runtimeManifestDeps.execFile = savedExecFile;
+    runtimeManifestDeps.platform = savedPlatform;
     resetEngineProbe();
     resetCapturedProxySecrets();
     delete process.env.API_KEYS;
@@ -191,10 +195,11 @@ describe("health endpoints", () => {
       assert.equal(body.runtime.schema, 1);
       assert.match(body.runtime.collectedAt, /^\d{4}-\d\d-\d\dT/);
       assert.deepEqual(Object.keys(body.runtime).sort(), [
-        "collectedAt", "cpuCount", "engines", "labels", "memoryGb", "os", "schema", "slots", "tools",
+        "collectedAt", "cpuCount", "engines", "gpus", "labels", "memoryGb", "os", "schema", "slots", "tools",
       ]);
       assert.deepEqual(body.runtime.engines, { claude: "2.1.3" });
       assert.deepEqual(body.runtime.tools, { git: "2.47.1" });
+      assert.deepEqual(body.runtime.gpus, [{ model: "NVIDIA RTX 4090", vramMiB: 24576 }]);
       assert.deepEqual(body.runtime.slots, { active: 0, max: 4 });
       const completion = await jsonOf(await fetch(`${base}/health/ready`, {
         headers: { Authorization: "Bearer sk-health-runtime" },

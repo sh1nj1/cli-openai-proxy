@@ -145,6 +145,7 @@ describe("collectRuntimeSnapshot", () => {
     assert.ok(calls.length > 0);
     const allowed = new Set([
       "sw_vers",
+      "system_profiler",
       ...Object.values(ENGINE_CLI_COMMANDS).map(c => c.file),
       ...Object.values(TOOL_COMMANDS).flat().map(c => c.file),
     ]);
@@ -443,4 +444,38 @@ describe("cache, refresh timer and slots", () => {
     listeners[1]!();
     assert.equal(activeCompletionCount(), 0);
   });
+});
+
+test("reports macOS GPU models without display metadata", async () => {
+  fakeHost();
+  fakeExec({
+    "system_profiler SPDisplaysDataType -json": JSON.stringify({
+      SPDisplaysDataType: [
+        { sppci_model: "Apple M1 Max", spdisplays_ndrvs: [{ serial: "private" }] },
+        { _name: "invalid;field=1" },
+      ],
+    }),
+  });
+  assert.deepEqual((await collectRuntimeSnapshot()).gpus, [{ model: "Apple M1 Max" }]);
+});
+
+test("reports NVIDIA GPU models and available VRAM on Linux and Windows", async () => {
+  fakeExec({
+    "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits":
+      "NVIDIA RTX 4090, 24576\r\nNVIDIA RTX 3090, [N/A]\r\nnot;a;model, 100\r\n",
+  });
+  for (const platform of ["linux", "win32"] as const) {
+    fakeHost({ platform: () => platform });
+    assert.deepEqual((await collectRuntimeSnapshot()).gpus, [
+      { model: "NVIDIA RTX 4090", vramMiB: 24576 }, { model: "NVIDIA RTX 3090" },
+    ]);
+  }
+});
+
+test("omits GPU facts when the probe returns malformed JSON or is unsupported", async () => {
+  fakeHost();
+  fakeExec({ "system_profiler SPDisplaysDataType -json": "malformed" });
+  assert.equal((await collectRuntimeSnapshot()).gpus, undefined);
+  fakeHost({ platform: () => "freebsd" });
+  assert.equal((await collectRuntimeSnapshot()).gpus, undefined);
 });
