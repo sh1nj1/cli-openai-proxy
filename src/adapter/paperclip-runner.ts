@@ -11,6 +11,7 @@ import fs from "fs/promises";
 import path from "path";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { resolvePaperclipInstanceRootForAdapter } from "@paperclipai/adapter-utils/server-utils";
+import { resolveManagedCodexHomeDir } from "@paperclipai/adapter-codex-local/server";
 import type { ClaudeCliResult, ClaudeCliStreamEvent } from "../types/claude-cli.js";
 import { isSystemInit } from "../types/claude-cli.js";
 import type { AgentRunner, RunnerOptions } from "./agent-runner.js";
@@ -21,6 +22,7 @@ import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js"
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
 import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
 import { getProvisionedAuthEnv, getProvisionedCredential } from "../auth/token-store.js";
+import { ClaudeContextTracker, readCodexContextUsage, type ContextUsage } from "../usage/context-usage.js";
 import {
   currentWorkspaceContext,
   ensureWorkspaceRoot,
@@ -92,6 +94,8 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   // reach it — held here and emitted on process exit. `usage` is per-turn (summed),
   // while total_cost_usd/modelUsage are already run-cumulative (last wins).
   private pendingResult: ClaudeCliResult | null = null;
+  // The main chain's per-call usage, which the terminal result does not carry.
+  private readonly claudeContext = new ClaudeContextTracker();
   private turnEnded = false;
 
   private readonly model?: string;
@@ -117,6 +121,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     // One ID also names the custom Codex home, binding its config.toml to this
     // invocation rather than a mutable home shared with another completion.
     const runId = `run-${randomUUID()}`;
+    const startedAt = new Date();
     const reasoningEffort = typeof options.reasoningEffort === "string"
       ? options.reasoningEffort.trim()
       : undefined;
@@ -311,11 +316,20 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         // return a 200 with empty/partial output instead of the 429/401/500 the OpenAI
         // contract expects.
         const failed = this.streamErrored || this.isErrorResult(result);
-        if (this.pendingResult && !failed) this.emit("result", this.stampMainChain(this.pendingResult));
+        if (this.pendingResult && !failed) {
+          const contextUsage = this.claudeContext.result(this.pendingResult.modelUsage, this.mainChainModel);
+          this.emit("result", this.stampMainChain({ ...this.pendingResult, ...(contextUsage ? { contextUsage } : {}) }));
+        }
         if (this.outputMode === "codex-jsonl" && !failed) {
+          // Read before cleanup: a codex_custom run's home is removed below.
+          const contextUsage = await readCodexContextUsage(
+            [codexCustomHome, this.engine === "codex" ? sharedCodexHome : undefined, managedCodexHome(sharedPaperclipHome)],
+            result.sessionId,
+            startedAt,
+          );
           // codex's final answer lives in result.summary; synthesize it only for a
           // successful run (a failure falls through to the shared handling below).
-          this.emitCodexTerminal(result);
+          this.emitCodexTerminal(result, contextUsage);
         }
 	await this.cleanupRunDirectories(codexCustomHome);
         if (failed) {
@@ -379,8 +393,8 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
    * If nothing streamed (the adapter's ACP fallback puts the text only in
    * result.summary), synthesize it as one delta, preserving the pre-streaming behavior.
    */
-  private emitCodexTerminal(result: AdapterExecutionResult): void {
-    this.emitSummary(result, { skipContentDelta: this.codexStreamed });
+  private emitCodexTerminal(result: AdapterExecutionResult, contextUsage?: ContextUsage): void {
+    this.emitSummary(result, { skipContentDelta: this.codexStreamed, contextUsage });
   }
 
   /** A codex adapter result that represents a failed run (not a throw). */
@@ -428,7 +442,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
    */
   private emitSummary(
     result: AdapterExecutionResult,
-    opts: { skipContentDelta?: boolean } = {},
+    opts: { skipContentDelta?: boolean; contextUsage?: ContextUsage } = {},
   ): void {
     const text = (result.summary ?? "").toString();
     const sessionId = result.sessionId ?? "";
@@ -453,6 +467,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
       total_cost_usd: result.costUsd ?? 0,
       usage: this.synthesizeUsage(result.usage),
       modelUsage: {},
+      ...(opts.contextUsage ? { contextUsage: opts.contextUsage } : {}),
     };
     this.emit("result", this.stampMainChain(synthesized));
   }
@@ -490,6 +505,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     return {
       onMessage: (message) => {
         if (isSystemInit(message)) this.mainChainModel = message.model;
+        this.claudeContext.observe(message);
         this.emit("message", message);
         for (const event of tools.extract(message)) this.emit("tool_event", event);
       },
@@ -560,6 +576,21 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     if (this.pid != null) {
       try { process.kill(this.pid, signal); } catch { /* already gone */ }
     }
+  }
+}
+
+/**
+ * The managed CODEX_HOME the codex adapter runs in when the run's env names no
+ * other — resolved the way the adapter does, for the same Paperclip home.
+ */
+function managedCodexHome(paperclipHome: string | undefined): string | undefined {
+  try {
+    return resolveManagedCodexHomeDir(
+      { ...process.env, ...(paperclipHome ? { PAPERCLIP_HOME: paperclipHome } : {}) },
+      "local",
+    );
+  } catch {
+    return undefined;
   }
 }
 

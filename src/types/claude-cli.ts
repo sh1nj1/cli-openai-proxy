@@ -3,6 +3,8 @@
  * Based on research from PROTOCOL.md
  */
 
+import type { ContextUsage } from "../usage/context-usage.js";
+
 export interface ClaudeCliInit {
   type: "system";
   subtype: "init";
@@ -87,6 +89,8 @@ export interface ClaudeCliResult {
     cacheReadInputTokens?: number;
     cacheCreationInputTokens?: number;
     costUSD: number;
+    /** The model's context window in tokens. */
+    contextWindow?: number;
   }>;
   /** Diagnostics the CLI attaches to a failed run; `result` is often empty then. */
   errors?: string[];
@@ -100,6 +104,13 @@ export interface ClaudeCliResult {
    * already reported them — needs the name.
    */
   mainChainModel?: string;
+  /**
+   * The run's last main-chain model call, stamped by the runner — not a field
+   * the CLI puts on a result. `usage` sums every call of the run, so it cannot
+   * say how full the context is; this can. Absent when the engine did not
+   * report a per-call figure.
+   */
+  contextUsage?: ContextUsage;
 }
 
 export interface ClaudeCliSystemMessage {

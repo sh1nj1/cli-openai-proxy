@@ -31,7 +31,7 @@ export interface RunTokens {
  * The key carries the context window (`claude-opus-5[1m]`) where the init
  * message names the model alone, so the two only line up once that is stripped.
  */
-function sameModel(usageKey: string, model: string): boolean {
+export function sameModel(usageKey: string, model: string): boolean {
   const bare = (id: string) => id.toLowerCase().replace(/\[[^\]]*\]$/, "");
   return bare(usageKey) === bare(model);
 }

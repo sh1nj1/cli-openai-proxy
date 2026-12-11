@@ -242,6 +242,13 @@ The same transport is available to other apps implementing the
   `prompt_tokens` and separately exposed as `prompt_tokens_details.cache_write_tokens`
   for accounting clients such as RubyLLM. Unreported counters are omitted, while
   reported zeroes remain zero.
+- **Context usage** — `usage.x_context` reports the run's last model call
+  (`input_tokens`, `output_tokens`) and the model's `context_window`. The totals
+  above sum every call of an agentic run, each of which re-sends the
+  conversation, so they overstate how full the context is;
+  `x_context.input_tokens + x_context.output_tokens` is its actual size. Claude
+  reports it on stdout; for Codex it is read from the session rollout file, and
+  the field is omitted whenever the CLI did not report a per-call figure
 - **Image input** — OpenAI `image_url` parts (base64 data URLs) are materialized
   to temp files and handed to the CLI as inline links, so the agent can see them;
   works across all adapters

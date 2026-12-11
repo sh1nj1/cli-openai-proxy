@@ -42,6 +42,30 @@ const makeSidechainResult = (): ClaudeCliResult => ({
   },
 });
 
+describe("x_context", () => {
+  it("rides the usage of both response shapes when the runner captured the last call", () => {
+    const result: ClaudeCliResult = {
+      ...makeResult("hi"),
+      contextUsage: { inputTokens: 35_023, outputTokens: 125, contextWindow: 475_000 },
+    };
+    const expected = { input_tokens: 35_023, output_tokens: 125, context_window: 475_000 };
+    assert.deepEqual(createUsageChunk("r", "paperclip/codex_local", result).usage?.x_context, expected);
+    const response = cliResultToOpenai(result, "r", "paperclip/codex_local");
+    assert.deepEqual(response.usage.x_context, expected);
+    // The run totals are untouched: x_context adds to them, it does not replace them.
+    assert.equal(response.usage.prompt_tokens, 100);
+  });
+
+  it("is absent, window included, when nothing was captured", () => {
+    assert.ok(!("x_context" in cliResultToOpenai(makeResult("hi"), "r", "m").usage));
+    const noWindow = { ...makeResult("hi"), contextUsage: { inputTokens: 1, outputTokens: 2 } };
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(cliResultToOpenai(noWindow, "r", "m").usage.x_context)),
+      { input_tokens: 1, output_tokens: 2 },
+    );
+  });
+});
+
 describe("createDoneChunk", () => {
   it("creates a stop chunk", () => {
     const chunk = createDoneChunk("req-1", "paperclip/claude_local");

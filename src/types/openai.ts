@@ -60,6 +60,13 @@ export interface OpenAIUsage {
   completion_tokens?: number;
   total_tokens?: number;
   prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+  /**
+   * Proxy extension: the run's LAST model call. The totals above sum every call
+   * of an agentic run, each re-sending the conversation, so they overstate how
+   * full the context is; `input_tokens + output_tokens` here is its real size.
+   * Omitted when the CLI did not report a per-call figure.
+   */
+  x_context?: { input_tokens: number; output_tokens: number; context_window?: number };
 }
 
 export interface OpenAIChatResponse {
