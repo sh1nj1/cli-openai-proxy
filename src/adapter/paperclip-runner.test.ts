@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { PaperclipRunner, type AdapterExecute } from "./paperclip-runner.js";
 import { AdapterRunError } from "./adapter-error.js";
 import type { ClaudeCliStreamEvent, ClaudeCliResult } from "../types/claude-cli.js";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { runInWorkspace } from "../provision/workspace-context.js";
@@ -1118,4 +1118,86 @@ test("holds per-turn results until exit so a background-task resume is not cut o
   assert.equal(results[0].total_cost_usd, 0.2);
   assert.equal(results[0].usage.input_tokens, 7);
   assert.equal(results[0].usage.output_tokens, 4);
+});
+
+test("stamps a claude result with the last main-chain call and the model's window", async () => {
+  // The result's own usage sums both calls (63k prompt tokens); the context holds
+  // only what the last call sent and produced.
+  const line = (value: unknown) => JSON.stringify(value) + "\n";
+  const call = (input: number, read: number, output: number) => [
+    line({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start", message: { usage: { input_tokens: input, cache_read_input_tokens: read, output_tokens: 1 } } } }),
+    line({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_delta", usage: { input_tokens: input, cache_read_input_tokens: read, output_tokens: output } } }),
+  ];
+  const fakeExecute: AdapterExecute = async (ctx) => {
+    await ctx.onLog("stdout", line({ type: "system", subtype: "init", model: "claude-opus-5", session_id: "s" }));
+    for (const l of [...call(2, 31_000, 74), ...call(2, 32_990, 4)]) await ctx.onLog("stdout", l);
+    await ctx.onLog("stdout", line({
+      type: "result", subtype: "success", is_error: false, result: "Hi", session_id: "s",
+      total_cost_usd: 0, duration_ms: 1, duration_api_ms: 1, num_turns: 2,
+      usage: { input_tokens: 4, output_tokens: 78, cache_read_input_tokens: 63_990 },
+      modelUsage: { "claude-opus-5[1m]": { inputTokens: 4, outputTokens: 78, costUSD: 0, contextWindow: 1_000_000 } },
+    }));
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s" };
+  };
+  const runner = new PaperclipRunner(fakeExecute, { engine: "cli", command: "claude" });
+  const results: ClaudeCliResult[] = [];
+  const closed = new Promise<void>((resolve) => runner.on("close", () => resolve()));
+  runner.on("result", (r: ClaudeCliResult) => { results.push(r); });
+  await runner.start("hello", {});
+  await closed;
+
+  assert.deepEqual(results[0].contextUsage, { inputTokens: 32_992, outputTokens: 4, contextWindow: 1_000_000 });
+  assert.equal(results[0].usage.cache_read_input_tokens, 63_990, "run totals stay as the CLI reported them");
+});
+
+test("stamps a codex result with the last call read from the session rollout", async () => {
+  // `codex exec --json` prints run totals only; the per-call usage and the window
+  // live in the rollout the CLI files under its managed home.
+  const thread = "01a263f7-ccb4-71e2-a216-b3f22eef42c8";
+  const paperclipHome = await mkdtemp(path.join(tmpdir(), "paperclip-home-"));
+  const previous = { home: process.env.PAPERCLIP_HOME, instance: process.env.PAPERCLIP_INSTANCE_ID };
+  process.env.PAPERCLIP_HOME = paperclipHome;
+  delete process.env.PAPERCLIP_INSTANCE_ID;
+  try {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const dir = path.join(
+      paperclipHome, "instances", "default", "companies", "local", "codex-home", "sessions",
+      String(now.getFullYear()), pad(now.getMonth() + 1), pad(now.getDate()),
+    );
+    const fakeExecute: AdapterExecute = async () => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, `rollout-x-${thread}.jsonl`), JSON.stringify({
+        type: "event_msg",
+        payload: { type: "token_count", info: {
+          last_token_usage: { input_tokens: 35_023, output_tokens: 125 }, model_context_window: 475_000,
+        } },
+      }) + "\n");
+      return { exitCode: 0, signal: null, timedOut: false, sessionId: thread,
+        summary: "done", usage: { inputTokens: 180_000, cachedInputTokens: 150_000, outputTokens: 900 } };
+    };
+    const run = async (execute: AdapterExecute) => {
+      const runner = new PaperclipRunner(execute, { engine: "cli", command: "codex" },
+        { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: [], engine: "codex" });
+      const results: ClaudeCliResult[] = [];
+      const closed = new Promise<void>((resolve) => runner.on("close", () => resolve()));
+      runner.on("result", (r: ClaudeCliResult) => { results.push(r); });
+      await runner.start("hello", {});
+      await closed;
+      return results[0];
+    };
+
+    const result = await run(fakeExecute);
+    assert.deepEqual(result.contextUsage, { inputTokens: 35_023, outputTokens: 125, contextWindow: 475_000 });
+    assert.equal(result.usage.input_tokens, 30_000, "run totals still come from the adapter");
+
+    // No rollout for the thread: the result simply carries no context usage.
+    const missing = await run(async () => ({ exitCode: 0, signal: null, timedOut: false,
+      sessionId: "99999999-9999-9999-9999-999999999999", summary: "done" }));
+    assert.ok(!("contextUsage" in missing));
+  } finally {
+    if (previous.home === undefined) delete process.env.PAPERCLIP_HOME; else process.env.PAPERCLIP_HOME = previous.home;
+    if (previous.instance !== undefined) process.env.PAPERCLIP_INSTANCE_ID = previous.instance;
+    await rm(paperclipHome, { recursive: true, force: true });
+  }
 });

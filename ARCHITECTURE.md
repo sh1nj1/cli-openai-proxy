@@ -54,7 +54,8 @@ src/
 │   └── config.ts               # COLLAVRE_URL / TUNNEL_* parsing, https enforcement
 ├── usage/
 │   ├── tracker.ts              # per-request records + summary; ~/.cli-openai-proxy/
-│   └── run-usage.ts            # extracts billable usage from CLI results
+│   ├── run-usage.ts            # extracts billable usage from CLI results
+│   └── context-usage.ts        # last model call + context window (usage.x_context)
 └── types/
     ├── openai.ts               # OpenAI request/response/chunk types
     └── claude-cli.ts           # Claude CLI stream-json message types + guards

@@ -34,6 +34,24 @@ export function cliUsageToOpenai(usage: ClaudeCliResult["usage"] | undefined): O
 }
 
 /**
+ * A result's whole-run totals plus, when the runner captured it, the last model
+ * call as the `x_context` extension.
+ */
+export function resultUsageToOpenai(result: ClaudeCliResult | undefined): OpenAIUsage {
+  const usage = cliUsageToOpenai(runUsage(result));
+  const context = result?.contextUsage;
+  if (!context) return usage;
+  return {
+    ...usage,
+    x_context: {
+      input_tokens: context.inputTokens,
+      output_tokens: context.outputTokens,
+      context_window: context.contextWindow,
+    },
+  };
+}
+
+/**
  * Terminal usage chunk for a stream_options.include_usage request. Its `choices`
  * is empty per the OpenAI contract — the answer already streamed.
  */
@@ -48,7 +66,7 @@ export function createUsageChunk(
     created: Math.floor(Date.now() / 1000),
     model: requestedModel,
     choices: [],
-    usage: cliUsageToOpenai(runUsage(result)),
+    usage: resultUsageToOpenai(result),
   };
 }
 
@@ -99,7 +117,7 @@ export function cliResultToOpenai(
         finish_reason: "stop",
       },
     ],
-    usage: cliUsageToOpenai(runUsage(result)),
+    usage: resultUsageToOpenai(result),
   };
 }
 
