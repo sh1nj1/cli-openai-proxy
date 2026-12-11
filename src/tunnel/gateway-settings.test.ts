@@ -155,10 +155,12 @@ describe("applyGatewaySettings", () => {
     assert.equal(env.PROVISION_SYNC, undefined);
   });
 
-  it("installs the identity secret only with per-user workers, replacing a stale value", () => {
-    apply(settings());
-    assert.equal(takeProxySecret("USER_IDENTITY_HMAC_SECRET"), undefined);
+  it("installs the identity secret on a solo gateway so agents get their own workspace", () => {
+    assert.deepEqual(apply(settings()), []);
+    assert.equal(takeProxySecret("USER_IDENTITY_HMAC_SECRET"), SECRET);
+  });
 
+  it("installs the identity secret with per-user workers, replacing a stale value", () => {
     process.env.USER_IDENTITY_HMAC_SECRET = "stale".repeat(8);
     const warnings = apply(settings({ workspaceMode: "per_user" }), {}, true);
     assert.equal(takeProxySecret("USER_IDENTITY_HMAC_SECRET"), SECRET);

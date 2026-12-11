@@ -90,8 +90,10 @@ describe("health endpoints", () => {
       assert.equal(res.status, 200);
       assert.equal(res.headers.get("cache-control"), "no-store");
       const body = await jsonOf(res);
-      assert.deepEqual(Object.keys(body).sort(), ["role", "status", "uptimeSeconds"]);
+      assert.deepEqual(Object.keys(body).sort(), ["capabilities", "role", "status", "uptimeSeconds"]);
       assert.equal(body.status, "ok");
+      // A build constant, not install state: same answer on every deployment.
+      assert.deepEqual(body.capabilities, { agentWorkspaces: true });
     });
   });
 

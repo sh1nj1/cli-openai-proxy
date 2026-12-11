@@ -140,7 +140,7 @@ test("identity configuration fails closed without active worker routing", () => 
   ]);
   assert.throws(
     () => createApp(),
-    /require active per-user worker routing/,
+    /requires active per-user worker routing/,
     "the mode flag alone must not authorize mapped keys on the shared gateway",
   );
 });

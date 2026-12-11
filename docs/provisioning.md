@@ -106,7 +106,16 @@ Where the engine runs depends on deployment mode, not on any new flag:
 
 - **Solo gateway** (no per-user workers) — one process-local engine, running
   in the gateway's own HOME (`~/.agents/skills`, linked from
-  `~/.claude/skills`, plus `~/.cli-openai-proxy`).
+  `~/.claude/skills`, plus `~/.cli-openai-proxy`). When
+  `USER_IDENTITY_HMAC_SECRET` is set (a reverse-tunnel gateway installs
+  Collavre's identity secret automatically), a signed v2
+  `X-CLI-Proxy-Workspace-ID` selects `~/workspaces/<id>` exactly as it does on
+  a worker, so several agents sharing one gateway each get their own `HOME`,
+  Collavre config, manifest and lockfile. Engine logins stay shared. A request
+  whose identity headers fail verification is refused with
+  `401 invalid_workspace_identity` rather than run in the shared HOME; requests
+  without identity headers keep the legacy layout. `USER_API_KEYS` still
+  requires worker routing, since a mapped key selects an OS user.
 - **Per-user Linux workers** (`deploy/linux/cli-openai-proxy-worker@.service`)
   — `X-CLI-Proxy-User-ID` selects the worker and shared engine credentials.
   With signed v2 identity, `X-CLI-Proxy-Workspace-ID` selects

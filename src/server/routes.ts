@@ -705,6 +705,9 @@ export function handleHealth(req: Request, res: Response): void {
     status: "ok",
     role: roleOf(req),
     uptimeSeconds: Math.floor(process.uptime()),
+    // Lets a client tell this build apart from one that runs every agent of a
+    // shared gateway in a single HOME, without parsing versions.
+    capabilities: { agentWorkspaces: true },
   });
 }
 
