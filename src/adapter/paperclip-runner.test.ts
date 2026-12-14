@@ -535,6 +535,41 @@ test("stderr beside a Codex teardown notice is still logged", async (t) => {
   assert.deepEqual(errors.mock.calls.map((call) => call.arguments), [["[PaperclipRunner stderr]:", "real trouble"]]);
 });
 
+test("a Codex teardown notice split across stderr chunks is still dropped", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  const cut = teardownNotice.indexOf("rollout") + "rollout".length;
+  const runner = codexRunner(async (ctx) => {
+    await ctx.onLog("stderr", teardownNotice.slice(0, cut));
+    await ctx.onLog("stderr", `${teardownNotice.slice(cut)}\ntrailing trouble`);
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+  });
+
+  const { code } = await runToClose(runner);
+
+  assert.equal(code, 0);
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.deepEqual(
+    errors.mock.calls.map((call) => call.arguments),
+    [["[PaperclipRunner stderr]:", "trailing trouble"]],
+    "the unterminated last line is logged once the run ends",
+  );
+});
+
+test("stderr left unterminated when the adapter throws is still logged", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const runner = codexRunner(async (ctx) => {
+    await ctx.onLog("stderr", "spawn trouble");
+    throw new Error("boom");
+  });
+
+  const { code, error } = await runToClose(runner);
+
+  assert.equal(code, 1);
+  assert.equal(error?.message, "boom");
+  assert.deepEqual(errors.mock.calls.map((call) => call.arguments), [["[PaperclipRunner stderr]:", "spawn trouble"]]);
+});
+
 test("a failed codex run reports its cause, not the teardown notice the adapter picked", async () => {
   // The adapter names the first stderr line of a nonzero exit as the error.
   const { code, results, error } = await runToClose(codexRunner(async () => ({

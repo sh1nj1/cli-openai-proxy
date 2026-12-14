@@ -23,9 +23,47 @@ export function isCodexTeardownNoise(line: string): boolean {
   return TEARDOWN_NOISE_RE.test(line.trim());
 }
 
-/** Split a stderr chunk into what is worth logging and how many noise lines it held. */
-export function splitCodexTeardownNoise(chunk: string): { text: string; dropped: number } {
-  const lines = nonEmptyLines(chunk);
+// A partial line longer than this is logged as it stands: nothing that long is
+// a teardown notice, and a stream that never breaks a line must not pile up.
+const MAX_PARTIAL_LINE = 64 * 1024;
+
+export interface FilteredStderr {
+  /** What is worth logging. */
+  text: string;
+  /** How many teardown notices were left out. */
+  dropped: number;
+}
+
+/**
+ * Filters teardown notices out of one run's stderr. Chunks arrive cut at
+ * arbitrary bytes, so a notice can straddle two of them; only whole lines are
+ * judged, and the unfinished tail waits for the rest of its line.
+ */
+export class CodexStderrFilter {
+  private partial = "";
+
+  push(chunk: string): FilteredStderr {
+    const lines = (this.partial + chunk).split(/[\r\n]/);
+    // split always yields at least one element: the text after the last break.
+    this.partial = lines.pop() as string;
+    if (this.partial.length > MAX_PARTIAL_LINE) lines.push(this.takePartial());
+    return filterLines(lines);
+  }
+
+  /** The tail no newline ever finished; call once the run has ended. */
+  flush(): FilteredStderr {
+    return filterLines([this.takePartial()]);
+  }
+
+  private takePartial(): string {
+    const partial = this.partial;
+    this.partial = "";
+    return partial;
+  }
+}
+
+function filterLines(rawLines: string[]): FilteredStderr {
+  const lines = rawLines.map((line) => line.trim()).filter(Boolean);
   const kept = lines.filter((line) => !isCodexTeardownNoise(line));
   return { text: kept.join("\n"), dropped: lines.length - kept.length };
 }

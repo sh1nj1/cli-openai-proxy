@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { codexFailureMessage, isCodexTeardownNoise, splitCodexTeardownNoise } from "./codex-stderr-noise.js";
+import { codexFailureMessage, CodexStderrFilter, isCodexTeardownNoise } from "./codex-stderr-noise.js";
 
 const NOISE =
   "2026-01-02T03:04:05.123456Z ERROR codex_core::session: failed to record rollout items: thread 00000000-0000-7000-8000-000000000000 not found";
@@ -16,12 +16,39 @@ describe("isCodexTeardownNoise", () => {
   });
 });
 
-describe("splitCodexTeardownNoise", () => {
+describe("CodexStderrFilter", () => {
   it("drops the notice from a chunk and keeps every other line", () => {
-    assert.deepEqual(splitCodexTeardownNoise(`${NOISE}\n${REAL}\r\n\n${NOISE}\n`), { text: REAL, dropped: 2 });
-    assert.deepEqual(splitCodexTeardownNoise(`${NOISE}\n`), { text: "", dropped: 1 });
-    assert.deepEqual(splitCodexTeardownNoise("first\nsecond\n"), { text: "first\nsecond", dropped: 0 });
-    assert.deepEqual(splitCodexTeardownNoise(" \n"), { text: "", dropped: 0 });
+    const filter = new CodexStderrFilter();
+    assert.deepEqual(filter.push(`${NOISE}\n${REAL}\r\n\n${NOISE}\n`), { text: REAL, dropped: 2 });
+    assert.deepEqual(filter.push(`${NOISE}\n`), { text: "", dropped: 1 });
+    assert.deepEqual(filter.push("first\nsecond\n"), { text: "first\nsecond", dropped: 0 });
+    assert.deepEqual(filter.push(" \n"), { text: "", dropped: 0 });
+    assert.deepEqual(filter.flush(), { text: "", dropped: 0 });
+  });
+
+  it("recognises a notice cut across chunks", () => {
+    const filter = new CodexStderrFilter();
+    const cut = NOISE.indexOf("rollout") + "rollout".length;
+    assert.deepEqual(filter.push(`${REAL}\n${NOISE.slice(0, cut)}`), { text: REAL, dropped: 0 });
+    assert.deepEqual(filter.push(`${NOISE.slice(cut)}\nnext`), { text: "", dropped: 1 });
+    assert.deepEqual(filter.push(" line\n"), { text: "next line", dropped: 0 });
+  });
+
+  it("flushes the line no newline finished", () => {
+    const filter = new CodexStderrFilter();
+    assert.deepEqual(filter.push("unfinished"), { text: "", dropped: 0 });
+    assert.deepEqual(filter.flush(), { text: "unfinished", dropped: 0 });
+    assert.deepEqual(filter.flush(), { text: "", dropped: 0 });
+
+    assert.deepEqual(filter.push(NOISE), { text: "", dropped: 0 });
+    assert.deepEqual(filter.flush(), { text: "", dropped: 1 });
+  });
+
+  it("does not hold a line that never ends", () => {
+    const filter = new CodexStderrFilter();
+    const endless = "x".repeat(64 * 1024 + 1);
+    assert.deepEqual(filter.push(endless), { text: endless, dropped: 0 });
+    assert.deepEqual(filter.flush(), { text: "", dropped: 0 });
   });
 });
 
