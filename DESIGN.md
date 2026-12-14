@@ -188,6 +188,7 @@ README):
 | `API_KEYS` | unset (open access) | Comma-separated proxy access keys for the completion, model, and usage endpoints; `/v1/auth/*` is exempt and gated solely by `AUTH_ADMIN_KEYS` |
 | `AUTH_ADMIN_KEYS` | unset (feature off) | Enables the remote CLI auth provisioning API |
 | `AUTH_TRUST_COMPLETION_CALLERS` | unset | Opt-in trust boundary for injecting provisioned Claude credentials into completion runs |
+| `AUTH_PERSIST_CREDENTIALS` | unset (memory only) | Opt-in owner-only saved copy of provisioned credentials, so a restart does not log engines out |
 | `USER_WORKER_MODE` | unset | Fail-closed per-user worker routing |
 | `USER_API_KEYS` | unset | Opaque key to stable tenant/user identity mappings |
 | `USER_IDENTITY_HMAC_SECRET` | unset | HMAC key for trusted upstream identity headers |
@@ -206,7 +207,8 @@ README):
    subprocess inherits.
 4. **No credential storage**: each CLI keeps its own credentials. The optional
    auth-provisioning flow keeps a captured Claude `setup-token` credential in
-   proxy memory only, and injects it only when
+   proxy memory only (also on disk, owner-only, if `AUTH_PERSIST_CREDENTIALS`
+   is set), and injects it only when
    `AUTH_TRUST_COMPLETION_CALLERS` explicitly accepts that trust boundary
    (see [docs/cli-auth-provisioning.md](docs/cli-auth-provisioning.md)).
 5. **Auth before body**: the auth middlewares run before the body parser, so an
