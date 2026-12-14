@@ -20,6 +20,7 @@ import { CodexJsonlParser } from "./codex-jsonl-parser.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
+import { codexFailureMessage, splitCodexTeardownNoise } from "./codex-stderr-noise.js";
 import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
 import { getProvisionedAuthEnv, getProvisionedCredential } from "../auth/token-store.js";
 import { ClaudeContextTracker, readCodexContextUsage, type ContextUsage } from "../usage/context-usage.js";
@@ -97,6 +98,9 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   // The main chain's per-call usage, which the terminal result does not carry.
   private readonly claudeContext = new ClaudeContextTracker();
   private turnEnded = false;
+  // One notice per run keeps a dropped Codex teardown line traceable without
+  // repeating it (or the thread id it carries) in the log.
+  private teardownNoiseNoted = false;
 
   private readonly model?: string;
   private readonly promptInjection: PromptInjection;
@@ -284,8 +288,13 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         // codex-jsonl emits a content delta per completed agent_message block.
         if (stream === "stdout") {
           parser.push(chunk);
-        } else if (chunk.trim()) {
-          console.error("[PaperclipRunner stderr]:", chunk.trim());
+        } else {
+          const { text, dropped } = splitCodexTeardownNoise(chunk);
+          if (dropped > 0 && !this.teardownNoiseNoted) {
+            this.teardownNoiseNoted = true;
+            console.warn("[PaperclipRunner] Ignoring Codex session teardown notices (not a run failure)");
+          }
+          if (text) console.error("[PaperclipRunner stderr]:", text);
         }
       },
       onSpawn: async (meta: { pid: number; processGroupId: number | null; startedAt: string }) => {
@@ -413,11 +422,12 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
 
   /**
    * The verbatim failure message to surface. Prefer the adapter's classified
-   * errorMessage (usage limit / auth prompt / CLI stderr), then any in-band
-   * stream-json error text, then a shape-derived fallback.
+   * errorMessage (usage limit / auth prompt / CLI stderr) unless it is Codex
+   * teardown noise, then any in-band stream-json error text, then a
+   * shape-derived fallback.
    */
   private failureMessage(result: AdapterExecutionResult): string {
-    return (result.errorMessage?.trim())
+    return codexFailureMessage(result.errorMessage, result.resultJson?.stderr)
       || this.streamErrorText
       || (result.timedOut
         ? "Paperclip adapter run timed out"

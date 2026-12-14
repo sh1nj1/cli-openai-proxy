@@ -477,6 +477,87 @@ test("codex-jsonl mode surfaces a failed adapter result as error, not a success 
   assert.notEqual(code, 0, "close code reflects the failure");
 });
 
+// Shaped like the notice Codex logs when a late history write finds its thread
+// already unregistered during session shutdown.
+const teardownNotice =
+  "2026-01-02T03:04:05.123456Z ERROR codex_core::session: failed to record rollout items: thread 00000000-0000-7000-8000-000000000000 not found";
+
+function codexRunner(execute: AdapterExecute): PaperclipRunner {
+  return new PaperclipRunner(
+    execute,
+    { engine: "cli", command: "codex" },
+    { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: [] },
+  );
+}
+
+async function runToClose(runner: PaperclipRunner) {
+  const results: ClaudeCliResult[] = [];
+  let error: Error | undefined;
+  const closed = new Promise<number | null>((resolve) => {
+    runner.on("result", (r: ClaudeCliResult) => { results.push(r); });
+    runner.on("error", (e: Error) => { error = e; });
+    runner.on("close", (code: number | null) => resolve(code));
+  });
+  await runner.start("hi", {});
+  return { code: await closed, results, error };
+}
+
+test("a Codex teardown notice on a successful run is not logged as an error", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  const runner = codexRunner(async (ctx) => {
+    await ctx.onLog("stderr", `${teardownNotice}\n${teardownNotice}\n`);
+    await ctx.onLog("stderr", `${teardownNotice}\n`);
+    await ctx.onLog("stderr", "\n");
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+  });
+
+  const { code, results, error } = await runToClose(runner);
+
+  assert.equal(code, 0);
+  assert.equal(error, undefined);
+  assert.equal(results[0].result, "done");
+  assert.equal(errors.mock.callCount(), 0, "the notice never reaches the error log");
+  assert.equal(warnings.mock.callCount(), 1, "one notice per run, however many lines were dropped");
+  assert.doesNotMatch(String(warnings.mock.calls[0].arguments[0]), /00000000/, "the thread id is not repeated");
+});
+
+test("stderr beside a Codex teardown notice is still logged", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  t.mock.method(console, "warn", () => {});
+  const runner = codexRunner(async (ctx) => {
+    await ctx.onLog("stderr", `${teardownNotice}\nreal trouble\n`);
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+  });
+
+  await runToClose(runner);
+
+  assert.deepEqual(errors.mock.calls.map((call) => call.arguments), [["[PaperclipRunner stderr]:", "real trouble"]]);
+});
+
+test("a failed codex run reports its cause, not the teardown notice the adapter picked", async () => {
+  // The adapter names the first stderr line of a nonzero exit as the error.
+  const { code, results, error } = await runToClose(codexRunner(async () => ({
+    exitCode: 1, signal: null, timedOut: false, sessionId: "s", summary: "",
+    errorMessage: teardownNotice,
+    resultJson: { stdout: "", stderr: `${teardownNotice}\nstream disconnected before completion\n` },
+  })));
+
+  assert.equal(results.length, 0);
+  assert.equal(error?.message, "stream disconnected before completion");
+  assert.equal(code, 1);
+});
+
+test("a failed codex run with only a teardown notice reports its exit code", async () => {
+  const { error } = await runToClose(codexRunner(async () => ({
+    exitCode: 1, signal: null, timedOut: false, sessionId: "s", summary: "",
+    errorMessage: teardownNotice,
+    resultJson: { stdout: "", stderr: `${teardownNotice}\n` },
+  })));
+
+  assert.equal(error?.message, "Paperclip adapter run failed (exit code 1)");
+});
+
 test("codex-jsonl mode surfaces a timed-out adapter result as error", async () => {
   const timedOutExecute: AdapterExecute = async () => ({
     exitCode: 0, signal: null, timedOut: true, sessionId: "s", summary: "",
