@@ -1,26 +1,54 @@
 /**
- * In-memory credential store for engines whose CLI hands the credential back to
- * us rather than persisting it (see StoredCredential).
+ * Credential store for engines whose CLI hands the credential back to us rather
+ * than persisting it (see StoredCredential).
  *
- * Deliberately memory-only: a secret this process never writes to disk cannot
- * leak from disk, and re-authenticating after a restart is exactly the flow this
- * API already provides. The cost is that a proxy restart drops provisioned
- * credentials; engines that persist their own (codex) are unaffected.
+ * Memory-only by default: a secret this process never writes to disk cannot
+ * leak from disk. The cost is that a restart drops every provisioned credential
+ * and the next run of each engine fails until someone logs in again — engines
+ * that persist their own (codex) are unaffected. An operator who would rather
+ * keep logins across restarts opts into an owner-only saved copy (see
+ * persistsCredentials).
  */
 
-import { trustsCompletionCallers } from "../config.js";
+import { getCredentialsFile, persistsCredentials, trustsCompletionCallers } from "../config.js";
+import { readCredentialFile, writeCredentialFile } from "./credential-file.js";
 import { notifyCredentialChange } from "./credential-events.js";
 import type { CredentialGateway, StoredCredential } from "./types.js";
 
-const credentials = new Map<string, StoredCredential>();
+let credentials = new Map<string, StoredCredential>();
+let restored = false;
+
+/**
+ * The live map, restored from the saved copy on first use. Lazy rather than a
+ * startup call so no entry point (gateway, worker, embedded plugin) can forget
+ * it and serve a logged-out engine that has a credential on disk.
+ */
+function store(): Map<string, StoredCredential> {
+  if (!restored) {
+    restored = true;
+    if (persistsCredentials()) credentials = readCredentialFile(getCredentialsFile());
+  }
+  return credentials;
+}
+
+function save(): void {
+  if (!persistsCredentials()) return;
+  try {
+    writeCredentialFile(getCredentialsFile(), credentials);
+  } catch (err) {
+    // The login itself succeeded and still works for the life of this process.
+    console.warn(`[Auth] Could not save credentials: ${(err as Error).message}`);
+  }
+}
 
 export function setCredential(engine: string, credential: StoredCredential): void {
-  credentials.set(engine, credential);
+  store().set(engine, credential);
+  save();
   notifyCredentialChange();
 }
 
 export function hasCredential(engine: string): boolean {
-  return credentials.has(engine);
+  return store().has(engine);
 }
 
 /**
@@ -32,19 +60,29 @@ export function hasCredential(engine: string): boolean {
  * never reports a credential that runs cannot consume.
  */
 export function hasInjectableCredential(engine: string): boolean {
-  return trustsCompletionCallers() && credentials.has(engine);
+  return trustsCompletionCallers() && store().has(engine);
 }
 
 export function clearCredential(engine: string): boolean {
-  const cleared = credentials.delete(engine);
-  if (cleared) notifyCredentialChange();
+  const cleared = store().delete(engine);
+  if (cleared) {
+    save();
+    notifyCredentialChange();
+  }
   return cleared;
 }
 
 /** Test-only reset; production code clears per engine. */
 export function clearAllCredentials(): void {
-  credentials.clear();
+  store().clear();
+  save();
   notifyCredentialChange();
+}
+
+/** Test seam: forget what is in memory the way a process restart does. */
+export function simulateRestart(): void {
+  credentials = new Map();
+  restored = false;
 }
 
 /**
@@ -82,7 +120,7 @@ export function getProvisionedAuthEnv(engine: string | undefined): Record<string
  */
 export function getProvisionedCredential(engine: string | undefined): StoredCredential | null {
   if (!engine || !hasInjectableCredential(engine)) return null;
-  const credential = credentials.get(engine);
+  const credential = store().get(engine);
   if (!credential) return null;
   return {
     ...credential,

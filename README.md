@@ -281,6 +281,7 @@ The same transport is available to other apps implementing the
 | `API_KEYS` | *(unset)* | Comma-separated Bearer tokens for callers. Unset = open access |
 | `AUTH_ADMIN_KEYS` | *(unset)* | Separate key set gating `/v1/auth/*`. Unset = those routes are disabled |
 | `AUTH_TRUST_COMPLETION_CALLERS` | *(unset)* | Declares completion callers trusted with a provisioned Claude credential |
+| `AUTH_PERSIST_CREDENTIALS` | *(unset)* | Keeps provisioned credentials across restarts in an owner-only file; see [docs/cli-auth-provisioning.md](docs/cli-auth-provisioning.md#keeping-credentials-across-restarts) |
 | `PROVISION_SYNC` | *(unset)* | Enables the `/v1/provision/*` agent-provisioning routes; see [docs/provisioning.md](docs/provisioning.md) |
 | `USER_WORKER_MODE` | *(unset)* | Route user-scoped APIs to isolated OS-user workers |
 | `USER_API_KEYS` | *(unset)* | JSON mapping of opaque caller keys to stable `tenantId` + `userId` |
