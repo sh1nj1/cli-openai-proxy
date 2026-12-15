@@ -20,6 +20,7 @@ import { CodexJsonlParser } from "./codex-jsonl-parser.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
+import { codexFailureMessage, CodexStderrFilter, type FilteredStderr } from "./codex-stderr-noise.js";
 import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
 import { getProvisionedAuthEnv, getProvisionedCredential } from "../auth/token-store.js";
 import { ClaudeContextTracker, readCodexContextUsage, type ContextUsage } from "../usage/context-usage.js";
@@ -97,6 +98,10 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   // The main chain's per-call usage, which the terminal result does not carry.
   private readonly claudeContext = new ClaudeContextTracker();
   private turnEnded = false;
+  // One notice per run keeps a dropped Codex teardown line traceable without
+  // repeating it (or the thread id it carries) in the log.
+  private teardownNoiseNoted = false;
+  private readonly stderrFilter = new CodexStderrFilter();
 
   private readonly model?: string;
   private readonly promptInjection: PromptInjection;
@@ -284,8 +289,8 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         // codex-jsonl emits a content delta per completed agent_message block.
         if (stream === "stdout") {
           parser.push(chunk);
-        } else if (chunk.trim()) {
-          console.error("[PaperclipRunner stderr]:", chunk.trim());
+        } else {
+          this.logStderr(this.stderrFilter.push(chunk));
         }
       },
       onSpawn: async (meta: { pid: number; processGroupId: number | null; startedAt: string }) => {
@@ -305,6 +310,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         // Emit any buffered newline-less trailing line (e.g. a final codex
         // agent_message with no trailing newline) before deciding the terminal state.
         parser.flush();
+        this.logStderr(this.stderrFilter.flush());
 
         // Both adapters resolve normal CLI failures as an AdapterExecutionResult
         // (errorMessage/nonzero exit/timeout/signal) rather than throwing, and the
@@ -341,6 +347,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
       })
       .catch(async (err: unknown) => {
         parser.flush();
+        this.logStderr(this.stderrFilter.flush());
 	await this.cleanupRunDirectories(codexCustomHome);
 	const error = err instanceof Error ? err : new Error(String(err));
 	// The local Codex adapter throws an untyped error before spawning the CLI
@@ -353,6 +360,14 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
 	  : error);
         this.emit("close", 1);
       });
+  }
+
+  private logStderr({ text, dropped }: FilteredStderr): void {
+    if (dropped > 0 && !this.teardownNoiseNoted) {
+      this.teardownNoiseNoted = true;
+      console.warn("[PaperclipRunner] Ignoring Codex session teardown notices (not a run failure)");
+    }
+    if (text) console.error("[PaperclipRunner stderr]:", text);
   }
 
   /** Live sink for codex-jsonl mode: each completed agent_message block streams as a
@@ -413,11 +428,12 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
 
   /**
    * The verbatim failure message to surface. Prefer the adapter's classified
-   * errorMessage (usage limit / auth prompt / CLI stderr), then any in-band
-   * stream-json error text, then a shape-derived fallback.
+   * errorMessage (usage limit / auth prompt / CLI stderr) unless it is Codex
+   * teardown noise, then any in-band stream-json error text, then a
+   * shape-derived fallback.
    */
   private failureMessage(result: AdapterExecutionResult): string {
-    return (result.errorMessage?.trim())
+    return codexFailureMessage(result.errorMessage, result.resultJson?.stderr)
       || this.streamErrorText
       || (result.timedOut
         ? "Paperclip adapter run timed out"
