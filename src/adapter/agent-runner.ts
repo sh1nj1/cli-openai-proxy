@@ -17,6 +17,8 @@ export interface RunnerOptions {
 /**
  * Agent-agnostic execution contract consumed by the OpenAI-compatible routes.
  * Implementations emit content_delta/tool_event/result/error/close events.
+ * A run stopped by kill() ends with `close` alone: `error` is for failures the
+ * caller did not ask for.
  */
 export interface AgentRunner extends EventEmitter {
   start(prompt: string, options: RunnerOptions): Promise<void>;

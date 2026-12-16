@@ -1361,3 +1361,63 @@ test("stamps a codex result with the last call read from the session rollout", a
     await rm(paperclipHome, { recursive: true, force: true });
   }
 });
+
+/** Runs `execute` on a runner that was killed while the run was in flight. */
+async function runKilled(execute: AdapterExecute, engine?: string): Promise<{ errors: Error[]; code: number | null; warnings: string[] }> {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const runner = new PaperclipRunner(
+    async (ctx) => { await gate; return execute(ctx); },
+    { engine: "cli", command: "codex" },
+    { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: [], engine },
+  );
+  const errors: Error[] = [];
+  const warnings: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.join(" ")); };
+  try {
+    const closed = new Promise<number | null>((resolve) => {
+      runner.on("error", (e: Error) => { errors.push(e); });
+      runner.on("close", (code: number | null) => resolve(code));
+    });
+    await runner.start("hi", {});
+    runner.kill();
+    release();
+    return { errors, code: await closed, warnings };
+  } finally {
+    console.warn = realWarn;
+  }
+}
+
+test("a killed codex run that exits nonzero closes without an error", async () => {
+  // Codex answers the SIGTERM a client disconnect sends by interrupting its turn
+  // and exiting 1 with no error event and an empty stderr, so the adapter can
+  // only report the exit code. That is the cancellation itself, not a failure.
+  const { errors, code, warnings } = await runKilled(async () => ({
+    exitCode: 1, signal: null, timedOut: false, sessionId: "s", summary: "",
+    errorMessage: "Codex exited with code 1", errorCode: "codex_harness_crash",
+    errorFamily: "transient_upstream",
+  }), "codex");
+
+  assert.equal(errors.length, 0, "a cancelled run is not reported as an error");
+  assert.equal(code, 1, "the close code still shows the run did not finish");
+  assert.equal(warnings.filter((w) => /codex run cancelled/.test(w)).length, 1, "the cancellation is noted once");
+});
+
+test("a killed run whose adapter throws closes without an error", async () => {
+  const { errors, code, warnings } = await runKilled(async () => { throw new Error("spawn aborted"); });
+
+  assert.equal(errors.length, 0);
+  assert.equal(code, 1);
+  assert.ok(warnings.some((w) => /CLI run cancelled/.test(w)), "an unnamed engine is still noted");
+});
+
+test("a killed run that still finished closes as a success", async () => {
+  const { errors, code, warnings } = await runKilled(async () => ({
+    exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done",
+  }));
+
+  assert.equal(errors.length, 0);
+  assert.equal(code, 0);
+  assert.equal(warnings.filter((w) => /run cancelled/.test(w)).length, 0, "a completed run was not cancelled");
+});

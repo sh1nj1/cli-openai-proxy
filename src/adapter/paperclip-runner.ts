@@ -344,6 +344,10 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
           this.emitCodexTerminal(result, contextUsage);
         }
 	await this.cleanupRunDirectories(codexCustomHome);
+        if (failed && this.isKilled) {
+          this.closeCancelled(this.failureCloseCode(result));
+          return;
+        }
         if (failed) {
           this.emit("error", adapterRunError(this.failureMessage(result), result, this.engine));
           this.emit("close", this.failureCloseCode(result));
@@ -355,6 +359,10 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         parser.flush();
         this.logStderr(this.stderrFilter.flush());
 	await this.cleanupRunDirectories(codexCustomHome);
+	if (this.isKilled) {
+	  this.closeCancelled(1);
+	  return;
+	}
 	const error = err instanceof Error ? err : new Error(String(err));
 	// The local Codex adapter throws an untyped error before spawning the CLI
 	// when the managed home has neither a usable login nor an API key.
@@ -366,6 +374,16 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
 	  : error);
         this.emit("close", 1);
       });
+  }
+
+  /**
+   * End a run that kill() stopped. A signalled CLI winds down as a failure —
+   * codex interrupts its turn and exits 1 with no error event and nothing on
+   * stderr — which is the outcome kill() asked for, not a fault to report.
+   */
+  private closeCancelled(code: number): void {
+    console.warn(`[PaperclipRunner] ${this.engine ?? "CLI"} run cancelled before it finished`);
+    this.emit("close", code);
   }
 
   private logStderr({ text, dropped }: FilteredStderr): void {
