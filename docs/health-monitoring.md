@@ -130,6 +130,7 @@ username, path, IP address or serial number.
 |-------|---------|
 | `schema` | Integer, currently `1`. |
 | `collectedAt` | When the cached snapshot was taken. |
+| `os.subsystem` | Optional `wsl` for Windows Subsystem for Linux. The family stays `linux` and the version describes the kernel. |
 | `os.family` | `macos`, `linux`, `windows` or `other`. |
 | `os.version` | Major version only. macOS: product version (`15`); Linux: kernel major; Windows: NT major. Omitted if unknown. |
 | `os.arch` | `arm64`, `x64` or `other`. |
