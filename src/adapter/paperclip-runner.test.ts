@@ -154,6 +154,7 @@ test("a named workspace changes agent HOME while sharing the user's Codex creden
     const env = captured!.config.env as Record<string, string>;
     const workspace = path.join(workspaceBase, "agent-12");
     assert.equal(env.HOME, workspace);
+    assert.equal(env.COLLAVRE_CONFIG_DIR, path.join(workspace, ".config", "collavre"));
     assert.equal(env.CLAUDE_CONFIG_DIR, path.join(workspace, ".claude"));
     assert.equal(env.PAPERCLIP_HOME, path.join(homedir(), ".paperclip"));
     assert.equal(
@@ -168,6 +169,44 @@ test("a named workspace changes agent HOME while sharing the user's Codex creden
     if (previousInstanceId === undefined) delete process.env.PAPERCLIP_INSTANCE_ID;
     else process.env.PAPERCLIP_INSTANCE_ID = previousInstanceId;
     await rm(workspaceBase, { recursive: true, force: true });
+  }
+});
+
+test("local agents keep CLI homes and persistent workspaces with distinct Collavre credentials", async () => {
+  const base = await mkdtemp(path.join(tmpdir(), "local-workspaces-"));
+  const previous = { ...process.env };
+  try {
+    process.env.PROVISION_WORKSPACE_ROOT = base;
+    process.env.PROXY_ENVIRONMENT_MODE = "local";
+    process.env.CODEX_HOME = path.join(base, "personal");
+    await Promise.all((["claude", "codex"] as const).map(engine => runInWorkspace(engine, async () => {
+      const root = path.join(base, engine);
+      const marker = path.join(root, "keep");
+      const runner = new PaperclipRunner(async ({ config }) => {
+        const env = config.env as Record<string, string>;
+        assert.equal(config.cwd, root);
+        assert.equal(env.HOME, undefined);
+        assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
+        assert.equal(env.COLLAVRE_CONFIG_DIR, path.join(root, ".config", "collavre"));
+        if (engine === "codex") assert.equal(env.CODEX_HOME, process.env.CODEX_HOME);
+        assert.ok(!(config.extraArgs as string[]).includes("--no-session-persistence"));
+        await writeFile(marker, engine);
+        return { exitCode: 0, signal: null, timedOut: false, sessionId: "s" };
+      }, {}, { engine });
+      const closed = new Promise<void>((resolve, reject) => {
+        runner.on("error", reject);
+        runner.on("close", () => resolve());
+      });
+      await runner.start("p", {});
+      await closed;
+      assert.equal(await readFile(marker, "utf8"), engine);
+    })));
+  } finally {
+    for (const key of ["PROVISION_WORKSPACE_ROOT", "PROXY_ENVIRONMENT_MODE", "CODEX_HOME"]) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    await rm(base, { recursive: true, force: true });
   }
 });
 

@@ -56,7 +56,7 @@ import {
   INTERNAL_WORKSPACE_SCOPED_HEADER,
   INTERNAL_USER_ID_HEADER,
 } from "../isolation/worker-protocol.js";
-import { runInWorkspace, validWorkspaceId } from "../provision/workspace-context.js";
+import { environmentMode, runInWorkspace, validWorkspaceId } from "../provision/workspace-context.js";
 
 export interface ServerConfig {
   port?: number;
@@ -97,6 +97,7 @@ export function createApp(config: AppConfig = {}): Express {
   const userWorkerProxy = config.userWorkerProxy;
   let onAuthorizedProvisioningUrl: AppConfig["onAuthorizedProvisioningUrl"];
   let soloWorkspaceIdentity = false;
+  const local = environmentMode() === "local";
   app.locals.cliProxyRole = role;
   app.locals.authUiEnabled = false;
   // Read by /health/ready, which must not report this process's engines as the
@@ -132,8 +133,11 @@ export function createApp(config: AppConfig = {}): Express {
         : "[Server] Agent provisioning disabled (set PROVISION_SYNC=1 to enable)",
     );
     soloWorkspaceIdentity = !userWorkerProxy && identityStatus.signedHeadersEnabled;
+    if (local && !soloWorkspaceIdentity) {
+      throw new Error("Local mode requires a solo gateway with USER_IDENTITY_HMAC_SECRET");
+    }
     if (soloWorkspaceIdentity) {
-      console.log("[Server] Signed agent workspaces enabled (each agent gets its own HOME)");
+      console.log("[Server] Signed agent workspaces enabled");
     }
     if (userWorkerProxy) {
       console.log(
@@ -266,12 +270,12 @@ export function createApp(config: AppConfig = {}): Express {
   ];
   if (soloWorkspaceIdentity) {
     app.use(soloWorkspaceRoutes, (req: Request, res: Response, next: NextFunction) => {
-      if (!hasSignedIdentityHeaders(req)) {
+      if (!local && !hasSignedIdentityHeaders(req)) {
 	next();
 	return;
       }
       const identity = resolveSignedIdentity(req);
-      if (!identity) {
+      if (!identity || (local && !identity.workspaceScoped)) {
 	// Falling back to the shared HOME would run this agent as whichever
 	// agent provisioned it last — the failure this check exists to stop.
 	res.status(401).json({

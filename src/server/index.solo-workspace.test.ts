@@ -15,6 +15,7 @@ import { PROVISION_PREFIX } from "./provision-routes.js";
 const SECRET = "s".repeat(40);
 const ADMIN = "admin-key-123456";
 const VARS = [
+  "PROXY_ENVIRONMENT_MODE",
   "AUTH_ADMIN_KEYS",
   "USER_IDENTITY_HMAC_SECRET",
   "USER_API_KEYS",
@@ -85,6 +86,14 @@ describe("solo gateway agent workspaces", () => {
     });
     return { status: response.status, body: (await response.json()) as Record<string, any> };
   }
+
+  test("local mode requires a signed v2 workspace and refuses legacy fallback", async () => {
+    process.env.PROXY_ENVIRONMENT_MODE = "local";
+    process.env.USER_IDENTITY_HMAC_SECRET = SECRET;
+    assert.equal((await status()).status, 401);
+    assert.equal((await status(signed(undefined))).status, 401);
+    assert.equal((await status(signed("agent-5"))).body.workspace_id, "agent-5");
+  });
 
   test("each signed agent workspace answers from its own state", async () => {
     process.env.USER_IDENTITY_HMAC_SECRET = SECRET;
