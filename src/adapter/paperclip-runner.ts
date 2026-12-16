@@ -26,6 +26,7 @@ import { getProvisionedAuthEnv, getProvisionedCredential } from "../auth/token-s
 import { ClaudeContextTracker, readCodexContextUsage, type ContextUsage } from "../usage/context-usage.js";
 import {
   currentWorkspaceContext,
+  environmentMode,
   ensureWorkspaceRoot,
 } from "../provision/workspace-context.js";
 
@@ -132,7 +133,12 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
       : undefined;
     const workspace = currentWorkspaceContext();
     if (workspace?.scoped) ensureWorkspaceRoot(workspace);
-    const sharedPaperclipHome = workspace?.scoped
+    const local = workspace?.scoped && environmentMode() === "local";
+    // The adapter selects a managed Codex home unless we explicitly pass the CLI home.
+    const localCodexHome = local && this.engine === "codex"
+      ? process.env.CODEX_HOME || path.join(workspace.userHome, ".codex")
+      : undefined;
+    const sharedPaperclipHome = workspace?.scoped && !local
       ? path.join(workspace.userHome, ".paperclip")
       : undefined;
     const sharedPaperclipInstanceRoot = sharedPaperclipHome
@@ -188,16 +194,15 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
       this.outputMode === "stream-json"
         ? new StreamJsonParser(this.buildSink())
         : new CodexJsonlParser(this.buildCodexSink());
-    this.cwd = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-run-"));
+    // Only temporary directories belong to cleanupRunDirectories.
+    if (!local) this.cwd = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-run-"));
+    const cwd = local ? workspace.root! : this.cwd!;
 
     // ms (0 = unbounded) -> seconds (0 = adapter default/unbounded)
     const timeoutSec = options.timeout && options.timeout > 0 ? Math.ceil(options.timeout / 1000) : 0;
 
-    // Adapter base flags (claude-code flags by default; [] for adapters that
-    // reject them, e.g. codex). --no-session-persistence mirrors the direct
-    // Claude path: without it the CLI writes a transcript per run, growing
-    // unbounded and contradicting Option 1's stateless contract.
-    const extraArgs: string[] = [...this.cliFlags];
+    // Desktop uses the local Claude transcript store. Server runs stay stateless.
+    const extraArgs = this.cliFlags.filter(flag => !local || flag !== "--no-session-persistence");
 
     // Prompt input path is per-adapter:
     //  - task-context (claude-local): promptTemplate renders to "" (an unknown
@@ -246,7 +251,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         ...this.baseConfig,
         ...effortConfig,
         engine: "cli", // MUST pin CLI lane (adapter defaults to ACP)
-        cwd: this.cwd,
+        cwd,
         promptTemplate,
         // Models are pass-through: this proxy keeps no catalog, so the CLI is the
         // only authority on what is valid. Omit the key entirely when unset so each
@@ -258,16 +263,17 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         extraArgs,
         env: {
           CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(getBgWaitCeilingMs()),
-	  ...(workspace?.scoped ? {
-	    HOME: workspace.root!,
-	    CLAUDE_CONFIG_DIR: path.join(workspace.root!, ".claude"),
-	    PAPERCLIP_HOME: sharedPaperclipHome!,
-	    ...(this.engine === "codex" ? {
-	      // Keep Codex on the user-scoped managed home even though HOME points at
-	      // the agent workspace. The adapter seeds it from the login CLI's ~/.codex.
-	      CODEX_HOME: sharedCodexHome!,
-	    } : {}),
-	  } : {}),
+          ...(workspace?.scoped ? {
+            COLLAVRE_CONFIG_DIR: path.join(workspace.configDir!, "collavre"),
+            ...(local ? {
+              ...(localCodexHome ? { CODEX_HOME: localCodexHome } : {}),
+            } : {
+              HOME: workspace.root!,
+              CLAUDE_CONFIG_DIR: path.join(workspace.root!, ".claude"),
+              PAPERCLIP_HOME: sharedPaperclipHome!,
+              ...(this.engine === "codex" ? { CODEX_HOME: sharedCodexHome! } : {}),
+            }),
+          } : {}),
           // Deliberately outside the Paperclip-managed company tree: this home
           // carries no auth.json, and a managed one without it is refused before
           // launch. See src/adapter/codex-custom-home.ts.
@@ -329,7 +335,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         if (this.outputMode === "codex-jsonl" && !failed) {
           // Read before cleanup: a codex_custom run's home is removed below.
           const contextUsage = await readCodexContextUsage(
-            [codexCustomHome, this.engine === "codex" ? sharedCodexHome : undefined, managedCodexHome(sharedPaperclipHome)],
+            [codexCustomHome, this.engine === "codex" ? localCodexHome ?? sharedCodexHome : undefined, managedCodexHome(sharedPaperclipHome)],
             result.sessionId,
             startedAt,
           );

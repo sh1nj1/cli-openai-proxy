@@ -5,6 +5,14 @@ import { existsSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
 
 export const WORKSPACE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_:@-]{0,199}$/;
 
+export function environmentMode(): "local" | "isolated" {
+  const value = process.env.PROXY_ENVIRONMENT_MODE?.trim() || "isolated";
+  if (value !== "local" && value !== "isolated") {
+    throw new Error("PROXY_ENVIRONMENT_MODE must be local or isolated");
+  }
+  return value;
+}
+
 export interface ProvisionWorkspaceContext {
   workspaceId: string;
   scoped: boolean;

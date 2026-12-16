@@ -15,6 +15,7 @@ import { PROVISION_PREFIX } from "./provision-routes.js";
 const SECRET = "s".repeat(40);
 const ADMIN = "admin-key-123456";
 const VARS = [
+  "PROXY_ENVIRONMENT_MODE",
   "AUTH_ADMIN_KEYS",
   "USER_IDENTITY_HMAC_SECRET",
   "USER_API_KEYS",
@@ -55,6 +56,8 @@ describe("solo gateway agent workspaces", () => {
     process.env.PROVISION_STATE_DIR = path.join(dir, "state");
     process.env.PROVISION_SKILLS_DIR = path.join(dir, "skills");
     process.env.PROVISION_WORKSPACE_ROOT = path.join(dir, "workspaces");
+    delete process.env.PROXY_ENVIRONMENT_MODE;
+    delete process.env.USER_IDENTITY_HMAC_SECRET;
     delete process.env.USER_API_KEYS;
     resetCapturedProxySecrets();
     resetRequestIdentityForTests();
@@ -86,6 +89,24 @@ describe("solo gateway agent workspaces", () => {
     return { status: response.status, body: (await response.json()) as Record<string, any> };
   }
 
+  test("gateway rejects an unknown environment mode at startup", () => {
+    process.env.PROXY_ENVIRONMENT_MODE = "invalid";
+    assert.throws(() => createApp(), /PROXY_ENVIRONMENT_MODE must be local or isolated/);
+  });
+
+  test("local mode refuses to start without a signing secret", () => {
+    process.env.PROXY_ENVIRONMENT_MODE = "local";
+    assert.throws(() => createApp(), /Local mode requires a solo gateway with USER_IDENTITY_HMAC_SECRET/);
+  });
+
+  test("local mode requires a signed v2 workspace and refuses legacy fallback", async () => {
+    process.env.PROXY_ENVIRONMENT_MODE = "local";
+    process.env.USER_IDENTITY_HMAC_SECRET = SECRET;
+    assert.equal((await status()).status, 401);
+    assert.equal((await status(signed(undefined))).status, 401);
+    assert.equal((await status(signed("agent-5"))).body.workspace_id, "agent-5");
+  });
+
   test("each signed agent workspace answers from its own state", async () => {
     process.env.USER_IDENTITY_HMAC_SECRET = SECRET;
     const codex = await status(signed("agent-5"));
@@ -104,6 +125,7 @@ describe("solo gateway agent workspaces", () => {
 
   test("a valid v1 signature without a workspace stays in the legacy HOME", async () => {
     process.env.USER_IDENTITY_HMAC_SECRET = SECRET;
+    process.env.PROXY_ENVIRONMENT_MODE = "isolated";
     const legacy = await status(signed(undefined));
     assert.equal(legacy.status, 200);
     assert.equal(legacy.body.workspace_id, null);

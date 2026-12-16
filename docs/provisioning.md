@@ -40,6 +40,7 @@ enabling a manifest that contains `git` sources.
 | `PROVISION_SKILLS_DIR` | Canonical install dir for `skill` items. Default `~/.agents/skills` (read natively by Codex). |
 | `PROVISION_SKILL_LINK_DIRS` | Comma-separated discovery directories that receive managed links to canonical skills. Default `~/.claude/skills`; set to an empty string to disable link fanout. |
 | `PROVISION_CONFIG_DIR` | Install root for `config` items. Default `~/.config`; `XDG_CONFIG_HOME` is intentionally ignored because consuming CLIs read `~/.config` directly. |
+| `PROXY_ENVIRONMENT_MODE` | `isolated` (default) keeps existing server behavior. `local` selects the signed solo Desktop mode described below. |
 | `PROVISION_WORKSPACE_ROOT` | Named workspace parent. Default `<worker HOME>/workspaces`. |
 | `PROVISION_MAX_WORKSPACES_PER_USER` | Maximum named workspaces per worker/user. Default `32`; existing on-disk workspaces count toward the limit. |
 
@@ -102,7 +103,18 @@ its own defaults when Fast mode is not requested.
 
 ## Per-user scope (worker mode)
 
-Where the engine runs depends on deployment mode, not on any new flag:
+Desktop uses `PROXY_ENVIRONMENT_MODE=local` with a solo gateway and
+`USER_IDENTITY_HMAC_SECRET`. Workspace routes require a signed v2 identity.
+The workspace root becomes the persistent working directory. Claude keeps
+its normal session persistence and local settings. Codex uses the inherited
+`CODEX_HOME` or the user's `.codex`. Custom gateways retain their per-run home.
+Personal skills and session stores are shared. This assumes one trusted OS user.
+
+Both modes pass `COLLAVRE_CONFIG_DIR=<workspace>/.config/collavre` to named
+runs. Deploy the matching Collavre skill so MCP and Git requests use only this
+directory. No global Collavre credentials are copied.
+
+With the default `isolated` mode:
 
 - **Solo gateway** (no per-user workers) — one process-local engine, running
   in the gateway's own HOME (`~/.agents/skills`, linked from
