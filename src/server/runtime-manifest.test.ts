@@ -170,6 +170,26 @@ describe("collectRuntimeSnapshot", () => {
     assert.equal(snapshot.tools.node, "22.11.0");
   });
 
+  test("WSL retains Linux execution semantics even without shell variables", async () => {
+    fakeExec({});
+    for (const release of ["4.4.0-19041-Microsoft", "6.6.87.2-microsoft-standard-WSL2"]) {
+      fakeHost({ platform: () => "linux", release: () => release, arch: () => "x64", env: () => ({}) });
+      assert.deepEqual((await collectRuntimeSnapshot()).os, {
+        family: "linux", version: release[0], arch: "x64", subsystem: "wsl",
+      });
+    }
+  });
+
+  test("custom WSL kernels can use shell markers on Linux only", async () => {
+    fakeExec({});
+    for (const env of [{ WSL_DISTRO_NAME: "Ubuntu" }, { WSL_INTEROP: "/run/WSL/123_interop" }]) {
+      fakeHost({ platform: () => "linux", release: () => "6.1-custom", env: () => env });
+      assert.equal((await collectRuntimeSnapshot()).os.subsystem, "wsl");
+      fakeHost({ platform: () => "win32", env: () => env });
+      assert.equal((await collectRuntimeSnapshot()).os.subsystem, undefined);
+    }
+  });
+
   test("a bare host reports engines as null and no tools", async () => {
     fakeExec({});
     fakeHost({ platform: () => "linux", release: () => "6.8.0-45-generic", arch: () => "x64", env: () => ({}) });

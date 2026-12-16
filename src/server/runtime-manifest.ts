@@ -53,7 +53,7 @@ const GPU_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9 .()+_-]{0,79}(?![\s\S])/;
 export interface RuntimeSnapshot {
   schema: number;
   collectedAt: string;
-  os: { family: OsFamily; version?: string; arch: OsArch };
+  os: { family: OsFamily; version?: string; arch: OsArch; subsystem?: "wsl" };
   cpuCount: number;
   memoryGb: MemoryBucket;
   gpus?: RuntimeGpu[];
@@ -309,8 +309,7 @@ export function macosMajorFromDarwin(release: string): string | undefined {
  * MAJOR only. macOS reports its product version; Linux and Windows report the
  * kernel / NT major (distribution versions are not comparable across distros).
  */
-async function collectOsVersion(family: OsFamily): Promise<string | undefined> {
-  const release = runtimeManifestDeps.release();
+async function collectOsVersion(family: OsFamily, release: string): Promise<string | undefined> {
   if (family === "macos") {
     return majorOf(await probeVersion(MACOS_VERSION_COMMAND)) ?? macosMajorFromDarwin(release);
   }
@@ -367,8 +366,15 @@ export interface CollectOptions {
 export async function collectRuntimeSnapshot(options: CollectOptions = {}): Promise<RuntimeSnapshot> {
   const deps = runtimeManifestDeps;
   const family = osFamily(deps.platform());
+  const release = deps.release();
+  const env = deps.env();
+  // Systemd services may not inherit WSL's interactive shell variables.
+  const wsl = family === "linux" && (
+    /-microsoft$|\bwsl2?\b/i.test(release) ||
+    env.WSL_DISTRO_NAME || env.WSL_INTEROP
+  );
   const [version, engines, tools, gpus] = await Promise.all([
-    collectOsVersion(family),
+    collectOsVersion(family, release),
     collectEngines(),
     options.tools === false ? Promise.resolve({}) : collectTools(),
     collectGpus(family),
@@ -376,13 +382,13 @@ export async function collectRuntimeSnapshot(options: CollectOptions = {}): Prom
   return {
     schema: RUNTIME_SCHEMA,
     collectedAt: deps.now().toISOString(),
-    os: { family, ...(version ? { version } : {}), arch: osArch(deps.arch()) },
+    os: { family, ...(version ? { version } : {}), arch: osArch(deps.arch()), ...(wsl ? { subsystem: "wsl" } : {}) },
     cpuCount: clampCpuCount(deps.cpuCount()),
     memoryGb: memoryBucket(deps.totalMemBytes()),
     ...(gpus.length ? { gpus } : {}),
     engines,
     tools,
-    labels: parseRuntimeLabels(deps.env()[RUNTIME_LABELS_VAR]),
+    labels: parseRuntimeLabels(env[RUNTIME_LABELS_VAR]),
   };
 }
 
