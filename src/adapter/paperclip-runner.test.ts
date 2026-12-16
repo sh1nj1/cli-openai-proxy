@@ -179,7 +179,7 @@ test("local agents keep CLI homes and persistent workspaces with distinct Collav
     process.env.PROVISION_WORKSPACE_ROOT = base;
     process.env.PROXY_ENVIRONMENT_MODE = "local";
     process.env.CODEX_HOME = path.join(base, "personal");
-    await Promise.all((["claude", "codex"] as const).map(engine => runInWorkspace(engine, async () => {
+    const runLocal = (engine: "claude" | "codex") => runInWorkspace(engine, async () => {
       const root = path.join(base, engine);
       const marker = path.join(root, "keep");
       const runner = new PaperclipRunner(async ({ config }) => {
@@ -188,7 +188,9 @@ test("local agents keep CLI homes and persistent workspaces with distinct Collav
         assert.equal(env.HOME, undefined);
         assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
         assert.equal(env.COLLAVRE_CONFIG_DIR, path.join(root, ".config", "collavre"));
-        if (engine === "codex") assert.equal(env.CODEX_HOME, process.env.CODEX_HOME);
+        if (engine === "codex") {
+          assert.equal(env.CODEX_HOME, process.env.CODEX_HOME ?? path.join(homedir(), ".codex"));
+        }
         assert.ok(!(config.extraArgs as string[]).includes("--no-session-persistence"));
         await writeFile(marker, engine);
         return { exitCode: 0, signal: null, timedOut: false, sessionId: "s" };
@@ -200,7 +202,10 @@ test("local agents keep CLI homes and persistent workspaces with distinct Collav
       await runner.start("p", {});
       await closed;
       assert.equal(await readFile(marker, "utf8"), engine);
-    })));
+    });
+    await Promise.all([runLocal("claude"), runLocal("codex")]);
+    delete process.env.CODEX_HOME;
+    await runLocal("codex");
   } finally {
     for (const key of ["PROVISION_WORKSPACE_ROOT", "PROXY_ENVIRONMENT_MODE", "CODEX_HOME"]) {
       if (previous[key] === undefined) delete process.env[key];
