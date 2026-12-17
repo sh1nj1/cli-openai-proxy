@@ -62,9 +62,9 @@ test("isolated gateway reads both adapters and publishes only sanitized runtime 
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => Response.json(
     url.includes("anthropic.com")
       ? { five_hour: { utilization: 10 }, seven_day: { utilization: 55 } }
-      : { rate_limit: { primary_window: { used_percent: new Headers(init.headers).get("authorization") === "Bearer shared-token" ? 80 : 30 }, secondary_window: { used_percent: 75 } } },
+      : { rate_limit: { primary_window: { limit_window_seconds: 18000, used_percent: new Headers(init.headers).get("authorization") === "Bearer shared-token" ? 80 : 30 }, secondary_window: { limit_window_seconds: 604800, used_percent: 75 } } },
   ));
-  const scoped = () => runInWorkspace("quota-test", () => collectSubscriptionUsage());
+  const scoped = () => runInWorkspace("quota-test", () => collectSubscriptionUsage(undefined, true));
   assert.equal((await scoped())?.codex, undefined);
   startRuntimeManifest({ tools: false, subscriptions: true });
   await refreshRuntimeManifest();
@@ -77,9 +77,21 @@ test("isolated gateway reads both adapters and publishes only sanitized runtime 
   const shared = resolveManagedCodexHomeDir({ ...process.env, PAPERCLIP_HOME: join(dir, ".paperclip") }, "local");
   assert.ok(shared.startsWith(dir));
   await mkdir(shared, { recursive: true });
-  await writeFile(join(shared, "auth.json"), JSON.stringify({ tokens: { access_token: "shared-token" } }));
+  await writeFile(join(shared, "auth.json"), JSON.stringify({ tokens: { access_token: "shared-token", account_id: "test-account" } }));
   assert.deepEqual((await scoped())?.codex, { fiveHour: { remaining: 20 }, weekly: { remaining: 25 } });
   assert.deepEqual((await collectSubscriptionUsage())?.codex, usage?.codex);
+  assert.deepEqual(await runInWorkspace("quota-test", async () => (await collectSubscriptionUsage())?.codex), usage?.codex);
+  assert.deepEqual((await collectSubscriptionUsage(undefined, true))?.codex, (await scoped())?.codex);
+  const reset = Math.floor(Date.now() / 1000) + 600;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ rate_limit: {
+    primary_window: { limit_window_seconds: 604800, used_percent: 41, reset_at: reset },
+    secondary_window: null,
+  } }));
+  assert.deepEqual((await collectSubscriptionUsage())?.codex, {
+    weekly: { remaining: 59, resetsAt: new Date(reset * 1000).toISOString() },
+  });
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 401 }));
+  assert.equal((await collectSubscriptionUsage())?.codex, undefined);
   notifyCredentialChange();
   assert.equal(runtimeManifest()?.subscriptionUsage, undefined);
 });

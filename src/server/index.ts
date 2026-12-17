@@ -133,6 +133,7 @@ export function createApp(config: AppConfig = {}): Express {
         : "[Server] Agent provisioning disabled (set PROVISION_SYNC=1 to enable)",
     );
     soloWorkspaceIdentity = !userWorkerProxy && identityStatus.signedHeadersEnabled;
+    app.locals.soloWorkspaceIdentity = soloWorkspaceIdentity;
     if (local && !soloWorkspaceIdentity) {
       throw new Error("Local mode requires a solo gateway with USER_IDENTITY_HMAC_SECRET");
     }
@@ -387,7 +388,11 @@ export async function startServer(config: ServerConfig): Promise<Server> {
   const app = createApp({ role, userWorkerProxy });
   // Background only: /health/ready serves whatever snapshot exists. A worker
   // just needs its engine versions for the per-call runtime headers.
-  startRuntimeManifest({ tools: role !== "worker", subscriptions: role === "gateway" && !userWorkerProxy && app.locals.authUiEnabled });
+  startRuntimeManifest({
+    tools: role !== "worker",
+    subscriptions: role === "gateway" && !userWorkerProxy && app.locals.authUiEnabled,
+    signedWorkspaces: app.locals.soloWorkspaceIdentity,
+  });
 
   return new Promise((resolve, reject) => {
     serverInstance = createServer(app);

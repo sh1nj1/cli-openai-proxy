@@ -365,6 +365,7 @@ export interface CollectOptions {
   /** Workers only need engine versions for the response headers. */
   tools?: boolean;
   subscriptions?: boolean;
+  signedWorkspaces?: boolean;
 }
 
 export async function collectRuntimeSnapshot(options: CollectOptions = {}): Promise<RuntimeSnapshot> {
@@ -410,7 +411,7 @@ let usageGeneration = 0;
 function refreshUsage(): void {
   if (!collectOptions.subscriptions) return;
   const attempt = ++usageGeneration;
-  void collectSubscriptionUsage().then(next => {
+  void collectSubscriptionUsage(undefined, collectOptions.signedWorkspaces).then(next => {
     if (attempt === usageGeneration) usage = next;
   });
 }
