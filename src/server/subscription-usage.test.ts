@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { collectSubscriptionUsage } from "./subscription-usage.js";
+
+const row = (label: string, usedPercent: number | null, resetsAt: string | null = null) =>
+  ({ label, usedPercent, resetsAt, detail: "private" });
+
+test("reports only aggregate windows, including both endpoints", async () => {
+  const reset = new Date(Date.now() + 3600000).toISOString();
+  const usage = await collectSubscriptionUsage({
+    claude: async () => [row("Current session", 100, reset), row("Current week (all models)", 0), row("Extra usage", 88)],
+    codex: async () => [row("5h limit", 12.1), row("Weekly limit", 70), row("Model · Weekly limit", 98)],
+  });
+  assert.ok(usage && Date.parse(usage.collectedAt));
+  assert.deepEqual(usage, {
+    collectedAt: usage.collectedAt,
+    claude: { fiveHour: { remaining: 0, resetsAt: reset }, weekly: { remaining: 100 } },
+    codex: { fiveHour: { remaining: 88 }, weekly: { remaining: 30 } },
+  });
+});
+
+test("a failed provider does not suppress the other provider", async () => {
+  const failed = async () => { throw new Error("private"); };
+  const usage = await collectSubscriptionUsage({ claude: failed, codex: async () => [row("Weekly limit", 50)] });
+  assert.deepEqual(usage?.codex, { weekly: { remaining: 50 } });
+  assert.equal(usage?.claude, undefined);
+  assert.equal(await collectSubscriptionUsage({
+    claude: async () => [
+      row("Current session", 12, "2000-01-01T00:00:00Z"),
+      ...[null, NaN, -1, 101].map(value => row("Current week (all models)", value)),
+    ],
+    codex: failed,
+  }), undefined);
+});
+
+test("isolated gateway reads both adapters and publishes only sanitized runtime data", async t => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir, homedir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { resolveManagedCodexHomeDir } = await import("@paperclipai/adapter-codex-local/server");
+  const { startRuntimeManifest, refreshRuntimeManifest, runtimeManifest, resetRuntimeManifest } = await import("./runtime-manifest.js");
+  const { notifyCredentialChange } = await import("../auth/credential-events.js");
+  const dir = await mkdtemp(join(tmpdir(), "proxy-quota-"));
+  const saved = { ...process.env };
+  const env = { HOME: dir, USERPROFILE: dir, PROXY_ENVIRONMENT_MODE: "isolated",
+    CLAUDE_CODE_OAUTH_TOKEN: "test-token", CLAUDE_CODE_USE_BEDROCK: "0" };
+  Object.assign(process.env, env);
+  t.after(async () => {
+    resetRuntimeManifest();
+    for (const key of Object.keys(env)) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  assert.equal(homedir(), dir);
+  const home = resolveManagedCodexHomeDir({ ...process.env, PAPERCLIP_HOME: join(dir, ".paperclip") }, "local");
+  assert.ok(home.startsWith(dir));
+  await mkdir(home, { recursive: true });
+  await writeFile(join(home, "auth.json"), JSON.stringify({ tokens: { access_token: "test-token" } }));
+  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(
+    url.includes("anthropic.com")
+      ? { five_hour: { utilization: 10 }, seven_day: { utilization: 55 } }
+      : { rate_limit: { primary_window: { used_percent: 30 }, secondary_window: { used_percent: 75 } } },
+  ));
+  startRuntimeManifest({ tools: false, subscriptions: true });
+  await refreshRuntimeManifest();
+  for (let i = 0; i < 100 && !runtimeManifest()?.subscriptionUsage; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const usage = runtimeManifest()?.subscriptionUsage;
+  assert.deepEqual(usage?.claude, { fiveHour: { remaining: 90 }, weekly: { remaining: 45 } });
+  assert.deepEqual(usage?.codex, { fiveHour: { remaining: 70 }, weekly: { remaining: 25 } });
+  notifyCredentialChange();
+  assert.equal(runtimeManifest()?.subscriptionUsage, undefined);
+});

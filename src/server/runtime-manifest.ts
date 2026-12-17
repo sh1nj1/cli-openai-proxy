@@ -14,6 +14,8 @@
 
 import { execFile } from "node:child_process";
 import os from "node:os";
+import { onCredentialChange } from "../auth/credential-events.js";
+import { collectSubscriptionUsage, type SubscriptionUsage } from "./subscription-usage.js";
 import { engineRegistry } from "../auth/registry.js";
 import { PAPERCLIP_MODEL_IDS, resolvePaperclipModel } from "../adapter/paperclip-registry.js";
 
@@ -63,6 +65,7 @@ export interface RuntimeSnapshot {
 }
 
 export interface RuntimeManifest extends RuntimeSnapshot {
+  subscriptionUsage?: SubscriptionUsage;
   slots: { active: number; max: number | null };
 }
 
@@ -361,6 +364,7 @@ export function parseRuntimeLabels(raw: string | undefined): string[] {
 export interface CollectOptions {
   /** Workers only need engine versions for the response headers. */
   tools?: boolean;
+  subscriptions?: boolean;
 }
 
 export async function collectRuntimeSnapshot(options: CollectOptions = {}): Promise<RuntimeSnapshot> {
@@ -392,6 +396,7 @@ export async function collectRuntimeSnapshot(options: CollectOptions = {}): Prom
   };
 }
 
+let usage: SubscriptionUsage | undefined;
 let snapshot: RuntimeSnapshot | null = null;
 let inFlight: Promise<void> | null = null;
 let timer: NodeJS.Timeout | null = null;
@@ -401,10 +406,25 @@ let activeCompletions = 0;
 /** Bumped by reset so a collection from a previous test cannot publish into the next. */
 let generation = 0;
 
+let usageGeneration = 0;
+function refreshUsage(): void {
+  if (!collectOptions.subscriptions) return;
+  const attempt = ++usageGeneration;
+  void collectSubscriptionUsage().then(next => {
+    if (attempt === usageGeneration) usage = next;
+  });
+}
+
+onCredentialChange(() => {
+  usage = undefined;
+  refreshUsage();
+});
+
 /** Single-flight refresh. Never rejects. */
 export function refreshRuntimeManifest(): Promise<void> {
   if (inFlight) return inFlight;
   const startedAt = generation;
+  refreshUsage();
   const run: Promise<void> = collectRuntimeSnapshot(collectOptions).then(
     next => { if (generation === startedAt) snapshot = next; },
     err => { console.error("[runtime] manifest collection failed:", err instanceof Error ? err.message : err); },
@@ -428,6 +448,9 @@ export function startRuntimeManifest(options: CollectOptions = {}): void {
 export function stopRuntimeManifest(): void {
   if (timer) clearInterval(timer);
   timer = null;
+  collectOptions = {};
+  usageGeneration++;
+  usage = undefined;
 }
 
 /** slots.max: tunnel maxConcurrency, or null when nothing bounds concurrency. */
@@ -458,7 +481,7 @@ export function activeCompletionCount(): number {
 /** The cached snapshot plus live slots; null until the first collection lands. Never blocks. */
 export function runtimeManifest(): RuntimeManifest | null {
   if (!snapshot) return null;
-  return { ...snapshot, slots: { active: activeCompletions, max: slotsMax } };
+  return { ...snapshot, ...(usage && { subscriptionUsage: usage }), slots: { active: activeCompletions, max: slotsMax } };
 }
 
 /** Version of the CLI behind an engine, from the cached snapshot; undefined if unknown. */
