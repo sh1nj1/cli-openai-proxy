@@ -1,9 +1,7 @@
-import path from "node:path";
-import { homedir } from "node:os";
 import { fetchClaudeQuota, readClaudeToken } from "@paperclipai/adapter-claude-local/server";
 import { fetchCodexQuota, getQuotaWindows, readCodexAuthInfo, resolveManagedCodexHomeDir } from "@paperclipai/adapter-codex-local/server";
 import { getProvisionedAuthEnv } from "../auth/token-store.js";
-import { environmentMode } from "../provision/workspace-context.js";
+import { environmentMode, isolatedWorkspacePaperclipHome } from "../provision/workspace-context.js";
 
 type Window = { label: string; usedPercent: number | null; resetsAt: string | null };
 type Remaining = { remaining: number; resetsAt?: string };
@@ -20,8 +18,9 @@ async function claudeWindows(): Promise<Window[]> {
 
 async function codexWindows(): Promise<Window[]> {
   if (environmentMode() === "local") return (await getQuotaWindows()).windows;
-  // In isolated mode the adapter runs in Paperclip's managed home.
-  const home = resolveManagedCodexHomeDir({ ...process.env, PAPERCLIP_HOME: path.join(homedir(), ".paperclip") }, "local");
+  const override = isolatedWorkspacePaperclipHome();
+  const env = override ? { ...process.env, PAPERCLIP_HOME: override } : process.env;
+  const home = resolveManagedCodexHomeDir(env, "local");
   const auth = await readCodexAuthInfo(home);
   return auth ? fetchCodexQuota(auth.accessToken, auth.accountId) : [];
 }

@@ -64,6 +64,14 @@ export function currentWorkspaceContext(): ProvisionWorkspaceContext | undefined
   return workspaceStorage.getStore();
 }
 
+/** Only isolated, scoped adapters override the configured Paperclip home. */
+export function isolatedWorkspacePaperclipHome(): string | undefined {
+  const workspace = currentWorkspaceContext();
+  return workspace?.scoped && environmentMode() === "isolated"
+    ? path.join(workspace.userHome, ".paperclip")
+    : undefined;
+}
+
 export function currentWorkspaceId(): string | undefined {
   return currentWorkspaceContext()?.workspaceId;
 }

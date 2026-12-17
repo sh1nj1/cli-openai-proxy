@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { runInWorkspace } from "../provision/workspace-context.js";
 import { collectSubscriptionUsage } from "./subscription-usage.js";
 
 const row = (label: string, usedPercent: number | null, resetsAt: string | null = null) =>
@@ -42,7 +43,7 @@ test("isolated gateway reads both adapters and publishes only sanitized runtime 
   const { notifyCredentialChange } = await import("../auth/credential-events.js");
   const dir = await mkdtemp(join(tmpdir(), "proxy-quota-"));
   const saved = { ...process.env };
-  const env = { HOME: dir, USERPROFILE: dir, PROXY_ENVIRONMENT_MODE: "isolated",
+  const env = { HOME: dir, USERPROFILE: dir, PAPERCLIP_HOME: join(dir, "custom"), PROXY_ENVIRONMENT_MODE: "isolated",
     CLAUDE_CODE_OAUTH_TOKEN: "test-token", CLAUDE_CODE_USE_BEDROCK: "0" };
   Object.assign(process.env, env);
   t.after(async () => {
@@ -54,15 +55,17 @@ test("isolated gateway reads both adapters and publishes only sanitized runtime 
     await rm(dir, { recursive: true, force: true });
   });
   assert.equal(homedir(), dir);
-  const home = resolveManagedCodexHomeDir({ ...process.env, PAPERCLIP_HOME: join(dir, ".paperclip") }, "local");
+  const home = resolveManagedCodexHomeDir(process.env, "local");
   assert.ok(home.startsWith(dir));
   await mkdir(home, { recursive: true });
   await writeFile(join(home, "auth.json"), JSON.stringify({ tokens: { access_token: "test-token" } }));
-  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => Response.json(
     url.includes("anthropic.com")
       ? { five_hour: { utilization: 10 }, seven_day: { utilization: 55 } }
-      : { rate_limit: { primary_window: { used_percent: 30 }, secondary_window: { used_percent: 75 } } },
+      : { rate_limit: { primary_window: { used_percent: new Headers(init.headers).get("authorization") === "Bearer shared-token" ? 80 : 30 }, secondary_window: { used_percent: 75 } } },
   ));
+  const scoped = () => runInWorkspace("quota-test", () => collectSubscriptionUsage());
+  assert.equal((await scoped())?.codex, undefined);
   startRuntimeManifest({ tools: false, subscriptions: true });
   await refreshRuntimeManifest();
   for (let i = 0; i < 100 && !runtimeManifest()?.subscriptionUsage; i++) {
@@ -71,6 +74,37 @@ test("isolated gateway reads both adapters and publishes only sanitized runtime 
   const usage = runtimeManifest()?.subscriptionUsage;
   assert.deepEqual(usage?.claude, { fiveHour: { remaining: 90 }, weekly: { remaining: 45 } });
   assert.deepEqual(usage?.codex, { fiveHour: { remaining: 70 }, weekly: { remaining: 25 } });
+  const shared = resolveManagedCodexHomeDir({ ...process.env, PAPERCLIP_HOME: join(dir, ".paperclip") }, "local");
+  assert.ok(shared.startsWith(dir));
+  await mkdir(shared, { recursive: true });
+  await writeFile(join(shared, "auth.json"), JSON.stringify({ tokens: { access_token: "shared-token" } }));
+  assert.deepEqual((await scoped())?.codex, { fiveHour: { remaining: 20 }, weekly: { remaining: 25 } });
+  assert.deepEqual((await collectSubscriptionUsage())?.codex, usage?.codex);
   notifyCredentialChange();
   assert.equal(runtimeManifest()?.subscriptionUsage, undefined);
+});
+
+test("missing credentials and local CLI unavailability omit usage", async t => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "proxy-no-quota-"));
+  const saved = { ...process.env };
+  const env = {
+    HOME: dir, USERPROFILE: dir, PATH: dir, CODEX_HOME: dir, PAPERCLIP_HOME: dir,
+    PROXY_ENVIRONMENT_MODE: "isolated", CLAUDE_CONFIG_DIR: "",
+    CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_USE_BEDROCK: "0",
+  };
+  Object.assign(process.env, env);
+  t.after(async () => {
+    for (const key of Object.keys(env)) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  assert.equal(await collectSubscriptionUsage(), undefined);
+  process.env.PROXY_ENVIRONMENT_MODE = "local";
+  process.env.CLAUDE_CODE_USE_BEDROCK = "1";
+  assert.equal(await collectSubscriptionUsage(), undefined);
 });
