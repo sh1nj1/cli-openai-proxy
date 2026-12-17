@@ -55,7 +55,8 @@ request and race itself under concurrency.
 
 - `codex_local` shares the managed company home, whose `auth.json` is a symlink
   to the host's `~/.codex` login. A gateway written into that home would make the
-  two adapters fight over one file every run.
+  two adapters fight over one file every run. On Windows, where that symlink
+  needs elevation, `codex_local` runs in the CLI's own home instead.
 - A home the codex adapter classifies as managed is refused before launch when it
   has neither `auth.json` nor `OPENAI_API_KEY`. A custom provider needs neither —
   it reads its bearer token from the env var its table names — so satisfying that

@@ -71,6 +71,8 @@ export interface PaperclipRunnerOptions {
   /** Engine id for /v1/auth (e.g. "claude", "codex"); rides an auth failure so a
    *  caller knows which login flow to open. */
   engine?: string;
+  /** Overrides the detected platform; tests use it to exercise Windows. */
+  platform?: NodeJS.Platform;
 }
 
 export class PaperclipRunner extends EventEmitter implements AgentRunner {
@@ -109,6 +111,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   private readonly outputMode: OutputMode;
   private readonly cliFlags: string[];
   private readonly engine?: string;
+  private readonly platform: NodeJS.Platform;
 
   constructor(
     private readonly execute: AdapterExecute,
@@ -121,6 +124,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     this.outputMode = options.outputMode ?? "stream-json";
     this.cliFlags = options.cliFlags ?? CLAUDE_CLI_FLAGS;
     this.engine = options.engine;
+    this.platform = options.platform ?? process.platform;
   }
 
   async start(prompt: string, options: RunnerOptions): Promise<void> {
@@ -135,8 +139,10 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     if (workspace?.scoped) ensureWorkspaceRoot(workspace);
     const local = workspace?.scoped && environmentMode() === "local";
     // The adapter selects a managed Codex home unless we explicitly pass the CLI home.
-    const localCodexHome = local && this.engine === "codex"
-      ? process.env.CODEX_HOME || path.join(workspace.userHome, ".codex")
+    // A managed home links auth.json to the login, and Windows refuses that link
+    // without elevation, so Windows always runs in the CLI home.
+    const directCodexHome = this.engine === "codex" && (local || this.platform === "win32")
+      ? process.env.CODEX_HOME || path.join(workspace?.userHome ?? os.homedir(), ".codex")
       : undefined;
     const sharedPaperclipHome = workspace?.scoped && !local
       ? path.join(workspace.userHome, ".paperclip")
@@ -265,15 +271,14 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
           CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(getBgWaitCeilingMs()),
           ...(workspace?.scoped ? {
             COLLAVRE_CONFIG_DIR: path.join(workspace.configDir!, "collavre"),
-            ...(local ? {
-              ...(localCodexHome ? { CODEX_HOME: localCodexHome } : {}),
-            } : {
+            ...(local ? {} : {
               HOME: workspace.root!,
               CLAUDE_CONFIG_DIR: path.join(workspace.root!, ".claude"),
               PAPERCLIP_HOME: sharedPaperclipHome!,
               ...(this.engine === "codex" ? { CODEX_HOME: sharedCodexHome! } : {}),
             }),
           } : {}),
+          ...(directCodexHome ? { CODEX_HOME: directCodexHome } : {}),
           // Deliberately outside the Paperclip-managed company tree: this home
           // carries no auth.json, and a managed one without it is refused before
           // launch. See src/adapter/codex-custom-home.ts.
@@ -335,7 +340,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         if (this.outputMode === "codex-jsonl" && !failed) {
           // Read before cleanup: a codex_custom run's home is removed below.
           const contextUsage = await readCodexContextUsage(
-            [codexCustomHome, this.engine === "codex" ? localCodexHome ?? sharedCodexHome : undefined, managedCodexHome(sharedPaperclipHome)],
+            [codexCustomHome, this.engine === "codex" ? directCodexHome ?? sharedCodexHome : undefined, managedCodexHome(sharedPaperclipHome)],
             result.sessionId,
             startedAt,
           );

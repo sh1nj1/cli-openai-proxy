@@ -145,7 +145,7 @@ test("a named workspace changes agent HOME while sharing the user's Codex creden
       const runner = new PaperclipRunner(async (ctx) => {
 	captured = ctx;
 	return { exitCode: 0, signal: null, timedOut: false, sessionId: "s" };
-      }, { engine: "cli" }, { engine: "codex" });
+      }, { engine: "cli" }, { engine: "codex", platform: "linux" });
       const closed = new Promise<void>((resolve) => runner.on("close", () => resolve()));
       await runner.start("workspace prompt", {});
       await closed;
@@ -168,6 +168,43 @@ test("a named workspace changes agent HOME while sharing the user's Codex creden
     else process.env.PROVISION_WORKSPACE_ROOT = previous;
     if (previousInstanceId === undefined) delete process.env.PAPERCLIP_INSTANCE_ID;
     else process.env.PAPERCLIP_INSTANCE_ID = previousInstanceId;
+    await rm(workspaceBase, { recursive: true, force: true });
+  }
+});
+
+test("Windows runs Codex in the CLI home because it cannot link a managed one", async () => {
+  const workspaceBase = await mkdtemp(path.join(tmpdir(), "paperclip-workspaces-"));
+  const saved = { root: process.env.PROVISION_WORKSPACE_ROOT, home: process.env.CODEX_HOME };
+  process.env.PROVISION_WORKSPACE_ROOT = workspaceBase;
+  delete process.env.CODEX_HOME;
+  const run = async (engine: string, platform: NodeJS.Platform) => {
+    let env: Record<string, string> = {};
+    const runner = new PaperclipRunner(async (ctx) => {
+      env = ctx.config.env as Record<string, string>;
+      return { exitCode: 0, signal: null, timedOut: false, sessionId: "s" };
+    }, { engine: "cli" }, { engine, platform });
+    const closed = new Promise<void>((resolve) => runner.on("close", () => resolve()));
+    await runner.start("prompt", {});
+    await closed;
+    return env;
+  };
+  try {
+    const cliHome = path.join(homedir(), ".codex");
+    assert.equal((await run("codex", "win32")).CODEX_HOME, cliHome, "no workspace");
+    assert.equal((await run("codex", "linux")).CODEX_HOME, undefined, "other platforms keep the managed home");
+    assert.equal((await run("claude", "win32")).CODEX_HOME, undefined, "only Codex gets a Codex home");
+    await runInWorkspace("agent-win", async () => {
+      const env = await run("codex", "win32");
+      assert.equal(env.CODEX_HOME, cliHome, "isolated workspace");
+      assert.equal(env.HOME, path.join(workspaceBase, "agent-win"));
+    });
+    process.env.CODEX_HOME = path.join(workspaceBase, "personal");
+    assert.equal((await run("codex", "win32")).CODEX_HOME, process.env.CODEX_HOME, "inherited home wins");
+  } finally {
+    for (const [key, value] of [["PROVISION_WORKSPACE_ROOT", saved.root], ["CODEX_HOME", saved.home]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await rm(workspaceBase, { recursive: true, force: true });
   }
 });

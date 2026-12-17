@@ -108,6 +108,8 @@ Desktop uses `PROXY_ENVIRONMENT_MODE=local` with a solo gateway and
 The workspace root becomes the persistent working directory. Claude keeps
 its normal session persistence and local settings. Codex uses the inherited
 `CODEX_HOME` or the user's `.codex`. Custom gateways retain their per-run home.
+Windows uses that same Codex home in every mode, because linking `auth.json`
+into a managed home needs elevation there.
 Personal skills and session stores are shared. This assumes one trusted OS user.
 
 Both modes pass `COLLAVRE_CONFIG_DIR=<workspace>/.config/collavre` to named
