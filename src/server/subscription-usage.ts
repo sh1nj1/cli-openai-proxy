@@ -1,5 +1,6 @@
 import { fetchClaudeQuota, readClaudeToken } from "@paperclipai/adapter-claude-local/server";
 import { getQuotaWindows, readCodexAuthInfo, resolveManagedCodexHomeDir } from "@paperclipai/adapter-codex-local/server";
+import { sharedClaudeToken } from "../usage/claude-limits.js";
 import { getProvisionedAuthEnv } from "../auth/token-store.js";
 import { environmentMode, isolatedWorkspacePaperclipHome } from "../provision/workspace-context.js";
 
@@ -9,14 +10,21 @@ type Periods = { fiveHour?: Remaining; weekly?: Remaining };
 export type SubscriptionUsage = { collectedAt: string; claude?: Periods; codex?: Periods };
 
 async function claudeWindows(signedWorkspaces: boolean): Promise<Window[]> {
-  const auth = getProvisionedAuthEnv("claude");
-  // API-key and Bedrock completions never draw on a subscription.
-  if (auth.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK === "1") return [];
+  const shared = sharedClaudeToken(getProvisionedAuthEnv("claude"));
+  if (shared === null) return [];
   // Signed workspaces each log in under their own home, so no disk login describes them all.
   const perWorkspaceLogin = isolatedWorkspacePaperclipHome(signedWorkspaces) !== undefined;
-  const token = auth.CLAUDE_CODE_OAUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN ||
+  const token = shared ??
     (perWorkspaceLogin ? null : await readClaudeToken({ allowKeychain: environmentMode() === "local" }));
-  return token ? fetchClaudeQuota(token) : [];
+  if (!token) return [];
+  try {
+    return await fetchClaudeQuota(token);
+  } catch (error) {
+    // The adapter can include response details. Log only an allowlisted status.
+    const status = error instanceof Error && /^anthropic usage api returned ([1-5]\d{2})$/.exec(error.message);
+    console.warn("[usage] Claude quota unavailable", status ? status[1] : "request failed");
+    return [];
+  }
 }
 
 async function codexWindows(signedWorkspaces: boolean): Promise<Window[]> {

@@ -15,6 +15,7 @@
 import { execFile } from "node:child_process";
 import os from "node:os";
 import { onCredentialChange } from "../auth/credential-events.js";
+import { clearClaudeLimits, withClaudeLimits } from "../usage/claude-limits.js";
 import { collectSubscriptionUsage, type SubscriptionUsage } from "./subscription-usage.js";
 import { engineRegistry } from "../auth/registry.js";
 import { PAPERCLIP_MODEL_IDS, resolvePaperclipModel } from "../adapter/paperclip-registry.js";
@@ -450,6 +451,7 @@ export function stopRuntimeManifest(): void {
   if (timer) clearInterval(timer);
   timer = null;
   collectOptions = {};
+  clearClaudeLimits();
   usageGeneration++;
   usage = undefined;
 }
@@ -482,7 +484,8 @@ export function activeCompletionCount(): number {
 /** The cached snapshot plus live slots; null until the first collection lands. Never blocks. */
 export function runtimeManifest(): RuntimeManifest | null {
   if (!snapshot) return null;
-  return { ...snapshot, ...(usage && { subscriptionUsage: usage }), slots: { active: activeCompletions, max: slotsMax } };
+  const subscriptionUsage = collectOptions.subscriptions && withClaudeLimits(usage);
+  return { ...snapshot, ...(subscriptionUsage && { subscriptionUsage }), slots: { active: activeCompletions, max: slotsMax } };
 }
 
 /** Version of the CLI behind an engine, from the cached snapshot; undefined if unknown. */

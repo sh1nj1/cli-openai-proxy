@@ -22,6 +22,7 @@ import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js"
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
 import { codexFailureMessage, CodexStderrFilter, type FilteredStderr } from "./codex-stderr-noise.js";
 import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
+import { claudeLimitObserver, sharedClaudeToken } from "../usage/claude-limits.js";
 import { getProvisionedAuthEnv, getProvisionedCredential } from "../auth/token-store.js";
 import { ClaudeContextTracker, readCodexContextUsage, type ContextUsage } from "../usage/context-usage.js";
 import {
@@ -191,7 +192,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     // blocks). Pick the matching live parser; both expose push()/flush().
     const parser =
       this.outputMode === "stream-json"
-        ? new StreamJsonParser(this.buildSink())
+        ? new StreamJsonParser(this.buildSink(provisionedAuthEnv))
         : new CodexJsonlParser(this.buildCodexSink());
     // Only temporary directories belong to cleanupRunDirectories.
     if (!local) this.cwd = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-run-"));
@@ -521,11 +522,13 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     };
   }
 
-  private buildSink(): StreamJsonSink {
+  private buildSink(auth: Record<string, string>): StreamJsonSink {
+    const observeLimits = claudeLimitObserver(this.engine === "claude" && !!sharedClaudeToken(auth));
     const tools = new ClaudeToolEventExtractor();
     return {
       onMessage: (message) => {
         if (isSystemInit(message)) this.mainChainModel = message.model;
+        observeLimits(message);
         this.claudeContext.observe(message);
         this.emit("message", message);
         for (const event of tools.extract(message)) this.emit("tool_event", event);

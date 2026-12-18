@@ -131,3 +131,45 @@ test("missing credentials and local CLI unavailability omit usage", async t => {
   process.env.CLAUDE_CODE_USE_BEDROCK = "1";
   assert.equal(await collectSubscriptionUsage(), undefined);
 });
+
+test("a provisioned Claude run supplies quota when polling is forbidden", async t => {
+  const { PaperclipRunner } = await import("../adapter/paperclip-runner.js");
+  const { setCredential, clearAllCredentials } = await import("../auth/token-store.js");
+  const { startRuntimeManifest, refreshRuntimeManifest, runtimeManifest, resetRuntimeManifest } = await import("./runtime-manifest.js");
+  const { TRUST_COMPLETION_CALLERS_VAR } = await import("../config.js");
+  const saved = { ...process.env };
+  const env = { [TRUST_COMPLETION_CALLERS_VAR]: "1", ANTHROPIC_API_KEY: "", CLAUDE_CODE_USE_BEDROCK: "0",
+    PROXY_ENVIRONMENT_MODE: "isolated", HOME: "/nonexistent-quota-test", PAPERCLIP_HOME: "/nonexistent-quota-test" };
+  Object.assign(process.env, env);
+  t.after(() => {
+    resetRuntimeManifest();
+    clearAllCredentials();
+    for (const key of Object.keys(env)) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (...args: string[]) => warnings.push(args.join(" ")));
+  setCredential("claude", { envVar: "CLAUDE_CODE_OAUTH_TOKEN", value: "test-token" });
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 403 }));
+  startRuntimeManifest({ tools: false, subscriptions: true, signedWorkspaces: true });
+  await refreshRuntimeManifest();
+  await collectSubscriptionUsage(undefined, true);
+  assert.ok(warnings.includes("[usage] Claude quota unavailable 403"));
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("secret"); });
+  await collectSubscriptionUsage(undefined, true);
+  assert.ok(warnings.includes("[usage] Claude quota unavailable request failed"));
+  assert.ok(!warnings.join("").includes("secret"));
+  const runner = new PaperclipRunner(async ctx => {
+    await ctx.onLog("stdout", JSON.stringify({ type: "rate_limit_event", rate_limit_info: {
+      status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.82,
+      resetsAt: Math.floor(Date.now() / 1000) + 600,
+    } }) + "\n");
+    return { exitCode: 0, signal: null, timedOut: false };
+  }, { engine: "cli", command: "claude" }, { engine: "claude" });
+  await runner.start("test", {});
+  assert.equal(runtimeManifest()?.subscriptionUsage?.claude?.fiveHour?.remaining, 18);
+  clearAllCredentials();
+  assert.equal(runtimeManifest()?.subscriptionUsage, undefined);
+});
