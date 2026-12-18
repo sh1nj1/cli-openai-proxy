@@ -28,6 +28,7 @@ import {
   currentWorkspaceContext,
   environmentMode,
   ensureWorkspaceRoot,
+  isolatedWorkspacePaperclipHome,
 } from "../provision/workspace-context.js";
 
 export type AdapterExecute = (ctx: AdapterExecutionContext) => Promise<AdapterExecutionResult>;
@@ -138,9 +139,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     const localCodexHome = local && this.engine === "codex"
       ? process.env.CODEX_HOME || path.join(workspace.userHome, ".codex")
       : undefined;
-    const sharedPaperclipHome = workspace?.scoped && !local
-      ? path.join(workspace.userHome, ".paperclip")
-      : undefined;
+    const sharedPaperclipHome = isolatedWorkspacePaperclipHome();
     const sharedPaperclipInstanceRoot = sharedPaperclipHome
       ? resolvePaperclipInstanceRootForAdapter({ homeDir: sharedPaperclipHome })
       : undefined;
