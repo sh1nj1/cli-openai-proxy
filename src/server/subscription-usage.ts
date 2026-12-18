@@ -8,11 +8,14 @@ type Remaining = { remaining: number; resetsAt?: string };
 type Periods = { fiveHour?: Remaining; weekly?: Remaining };
 export type SubscriptionUsage = { collectedAt: string; claude?: Periods; codex?: Periods };
 
-async function claudeWindows(): Promise<Window[]> {
+async function claudeWindows(signedWorkspaces: boolean): Promise<Window[]> {
   const auth = getProvisionedAuthEnv("claude");
-  if (auth.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK === "1") return [];
+  // API-key and Bedrock completions never draw on a subscription.
+  if (auth.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_USE_BEDROCK === "1") return [];
+  // Signed workspaces each log in under their own home, so no disk login describes them all.
+  const perWorkspaceLogin = isolatedWorkspacePaperclipHome(signedWorkspaces) !== undefined;
   const token = auth.CLAUDE_CODE_OAUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN ||
-    await readClaudeToken({ allowKeychain: environmentMode() === "local" });
+    (perWorkspaceLogin ? null : await readClaudeToken({ allowKeychain: environmentMode() === "local" }));
   return token ? fetchClaudeQuota(token) : [];
 }
 
@@ -65,7 +68,7 @@ function periods(windows: Window[], labels: string[]): Periods | undefined {
 
 // Never forward provider errors, account identifiers, model-specific limits or credits.
 export async function collectSubscriptionUsage(
-  readers = { claude: claudeWindows, codex: () => codexWindows(signedWorkspaces) },
+  readers = { claude: () => claudeWindows(signedWorkspaces), codex: () => codexWindows(signedWorkspaces) },
   signedWorkspaces = false,
 ): Promise<SubscriptionUsage | undefined> {
   const [claude, codex] = await Promise.all([

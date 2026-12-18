@@ -97,7 +97,7 @@ test("isolated gateway reads both adapters and publishes only sanitized runtime 
 });
 
 test("missing credentials and local CLI unavailability omit usage", async t => {
-  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const dir = await mkdtemp(join(tmpdir(), "proxy-no-quota-"));
@@ -105,7 +105,7 @@ test("missing credentials and local CLI unavailability omit usage", async t => {
   const env = {
     HOME: dir, USERPROFILE: dir, PATH: dir, CODEX_HOME: dir, PAPERCLIP_HOME: dir,
     PROXY_ENVIRONMENT_MODE: "isolated", CLAUDE_CONFIG_DIR: "",
-    CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_USE_BEDROCK: "0",
+    CLAUDE_CODE_OAUTH_TOKEN: "", CLAUDE_CODE_USE_BEDROCK: "0", ANTHROPIC_API_KEY: "",
   };
   Object.assign(process.env, env);
   t.after(async () => {
@@ -116,6 +116,17 @@ test("missing credentials and local CLI unavailability omit usage", async t => {
     await rm(dir, { recursive: true, force: true });
   });
   assert.equal(await collectSubscriptionUsage(), undefined);
+  // A host login on disk describes unscoped completions only.
+  await mkdir(join(dir, ".claude"));
+  await writeFile(join(dir, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "disk-token" } }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ five_hour: { utilization: 25 } }));
+  assert.deepEqual((await collectSubscriptionUsage())?.claude, { fiveHour: { remaining: 75 } });
+  assert.equal(await collectSubscriptionUsage(undefined, true), undefined);
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "env-token";
+  assert.deepEqual((await collectSubscriptionUsage(undefined, true))?.claude, { fiveHour: { remaining: 75 } });
+  process.env.ANTHROPIC_API_KEY = "host-key";
+  assert.equal(await collectSubscriptionUsage(), undefined);
+  process.env.ANTHROPIC_API_KEY = process.env.CLAUDE_CODE_OAUTH_TOKEN = "";
   process.env.PROXY_ENVIRONMENT_MODE = "local";
   process.env.CLAUDE_CODE_USE_BEDROCK = "1";
   assert.equal(await collectSubscriptionUsage(), undefined);
