@@ -96,6 +96,32 @@ test("isolated gateway reads both adapters and publishes only sanitized runtime 
   assert.equal(runtimeManifest()?.subscriptionUsage, undefined);
 });
 
+test("local Codex uses the host login and the reported duration, even for a single weekly window", async t => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const home = await mkdtemp(join(tmpdir(), "local-codex-"));
+  const saved = process.env;
+  process.env = { ...saved, CODEX_HOME: home, PROXY_ENVIRONMENT_MODE: "local", CLAUDE_CODE_USE_BEDROCK: "1" };
+  t.after(async () => {
+    process.env = saved;
+    await rm(home, { recursive: true, force: true });
+  });
+  await writeFile(join(home, "auth.json"), JSON.stringify({ tokens: { access_token: "local-token" } }));
+  const primary_window = { limit_window_seconds: 604800, used_percent: 57 };
+  const rate_limit = { primary_window, secondary_window: null as typeof primary_window | null };
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer local-token");
+    return Response.json({ rate_limit });
+  });
+  const read = async () => (await collectSubscriptionUsage(undefined, true))?.codex;
+  assert.deepEqual(await read(), { weekly: { remaining: 43 } });
+  rate_limit.secondary_window = { limit_window_seconds: 18000, used_percent: 12 };
+  assert.deepEqual(await read(), { weekly: { remaining: 43 }, fiveHour: { remaining: 88 } });
+  primary_window.limit_window_seconds = 86400;
+  assert.deepEqual(await read(), { fiveHour: { remaining: 88 } });
+});
+
 test("missing credentials and local CLI unavailability omit usage", async t => {
   const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
