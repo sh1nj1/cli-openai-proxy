@@ -1,5 +1,5 @@
 import { fetchClaudeQuota, readClaudeToken } from "@paperclipai/adapter-claude-local/server";
-import { getQuotaWindows, readCodexAuthInfo, resolveManagedCodexHomeDir } from "@paperclipai/adapter-codex-local/server";
+import { codexHomeDir, readCodexAuthInfo, resolveManagedCodexHomeDir } from "@paperclipai/adapter-codex-local/server";
 import { localClaudeUsage } from "./local-claude-usage.js";
 import { sharedClaudeToken } from "../usage/claude-limits.js";
 import { getProvisionedAuthEnv } from "../auth/token-store.js";
@@ -29,12 +29,15 @@ async function claudeWindows(signedWorkspaces: boolean): Promise<Window[]> {
   }
 }
 
-async function codexWindows(signedWorkspaces: boolean): Promise<Window[]> {
-  if (environmentMode() === "local") return (await getQuotaWindows()).windows;
+function codexQuotaHome(signedWorkspaces: boolean): string {
+  if (environmentMode() === "local") return codexHomeDir();
   const override = isolatedWorkspacePaperclipHome(signedWorkspaces);
   const env = override ? { ...process.env, PAPERCLIP_HOME: override } : process.env;
-  const home = resolveManagedCodexHomeDir(env, "local");
-  const auth = await readCodexAuthInfo(home);
+  return resolveManagedCodexHomeDir(env, "local");
+}
+
+async function codexWindows(signedWorkspaces: boolean): Promise<Window[]> {
+  const auth = await readCodexAuthInfo(codexQuotaHome(signedWorkspaces));
   if (!auth) return [];
   // The adapter assigns labels by position, losing weekly-only plans' duration.
   const response = await fetch("https://chatgpt.com/backend-api/wham/usage", {
