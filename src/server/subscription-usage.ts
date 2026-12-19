@@ -1,5 +1,6 @@
 import { fetchClaudeQuota, readClaudeToken } from "@paperclipai/adapter-claude-local/server";
 import { getQuotaWindows, readCodexAuthInfo, resolveManagedCodexHomeDir } from "@paperclipai/adapter-codex-local/server";
+import { localClaudeUsage } from "./local-claude-usage.js";
 import { sharedClaudeToken } from "../usage/claude-limits.js";
 import { getProvisionedAuthEnv } from "../auth/token-store.js";
 import { environmentMode, isolatedWorkspacePaperclipHome } from "../provision/workspace-context.js";
@@ -16,14 +17,15 @@ async function claudeWindows(signedWorkspaces: boolean): Promise<Window[]> {
   const perWorkspaceLogin = isolatedWorkspacePaperclipHome(signedWorkspaces) !== undefined;
   const token = shared ??
     (perWorkspaceLogin ? null : await readClaudeToken({ allowKeychain: environmentMode() === "local" }));
-  if (!token) return [];
+  const fallback = () => !shared && environmentMode() === "local" ? localClaudeUsage() : [];
+  if (!token) return fallback();
   try {
     return await fetchClaudeQuota(token);
   } catch (error) {
     // The adapter can include response details. Log only an allowlisted status.
     const status = error instanceof Error && /^anthropic usage api returned ([1-5]\d{2})$/.exec(error.message);
     console.warn("[usage] Claude quota unavailable", status ? status[1] : "request failed");
-    return [];
+    return fallback();
   }
 }
 
