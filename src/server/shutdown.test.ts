@@ -38,6 +38,17 @@ test("a clean stop exits 0 exactly once", async () => {
   assert.deepEqual(h.exits, [0]);
 });
 
+test("a clean stop still SIGKILLs a CLI that registered after stop()'s sweep", async () => {
+  let run: ReturnType<typeof stubbornRun> | undefined;
+  // Stands in for a request that cleared preflight only after stopServer's sweep.
+  const h = harness(async () => { run = stubbornRun(); });
+  h.target.emit("SIGTERM");
+  await h.exitedOnce;
+  await run!.settled;
+  assert.deepEqual(h.exits, [0]);
+  assert.deepEqual(run!.received, ["SIGKILL"]);
+});
+
 test("a failed stop exits 1 and kills any CLI left behind", async () => {
   const run = stubbornRun();
   const h = harness(async () => { throw new Error("close failed"); });

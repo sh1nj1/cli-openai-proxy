@@ -16,7 +16,7 @@ import {
 } from "./routes.js";
 import { HEALTH_PATH, HEALTH_READY_PATH } from "./health.js";
 import { startRuntimeManifest, stopRuntimeManifest, trackInFlightCompletion } from "./runtime-manifest.js";
-import { terminateActiveRuns } from "../adapter/run-registry.js";
+import { acceptRuns, terminateActiveRuns } from "../adapter/run-registry.js";
 import { initAuth, authMiddleware } from "./auth.js";
 import {
   AUTH_PROVISIONING_PREFIX,
@@ -386,6 +386,7 @@ export async function startServer(config: ServerConfig): Promise<Server> {
     return serverInstance;
   }
 
+  acceptRuns();
   const app = createApp({ role, userWorkerProxy });
   // Background only: /health/ready serves whatever snapshot exists. A worker
   // just needs its engine versions for the per-call runtime headers.

@@ -13,6 +13,12 @@ export interface TrackedRun {
 }
 
 const live = new Set<TrackedRun>();
+/**
+ * Set once termination begins. server.close() does not cancel a handler still
+ * awaiting preflight, so a run can register after the sweep started; it gets
+ * the sweep's current signal instead of outliving shutdown.
+ */
+let terminatingWith: NodeJS.Signals | null = null;
 
 /** Registers a run until it settles. */
 export function trackRun(run: TrackedRun): void {
@@ -20,6 +26,12 @@ export function trackRun(run: TrackedRun): void {
   void run.settled.then(() => {
     live.delete(run);
   });
+  if (terminatingWith) run.signal(terminatingWith);
+}
+
+/** Lets runs live again after an in-process restart (stopServer → startServer). */
+export function acceptRuns(): void {
+  terminatingWith = null;
 }
 
 export function activeRunCount(): number {
@@ -43,14 +55,18 @@ function settledWithin(runs: TrackedRun[], ms: number): Promise<boolean> {
 /**
  * SIGTERM every live run, escalate to SIGKILL for any still alive after
  * graceMs, then wait at most killWaitMs for the kernel to reap them. Bounded
- * by graceMs + killWaitMs no matter how a CLI reacts to SIGTERM.
+ * by graceMs + killWaitMs no matter how a CLI reacts to SIGTERM. Runs that
+ * register meanwhile or afterwards are signalled on arrival (see trackRun).
  */
 export async function terminateActiveRuns(graceMs: number, killWaitMs: number): Promise<void> {
+  terminatingWith = "SIGTERM";
   const runs = [...live];
-  if (runs.length === 0) return;
   for (const run of runs) run.signal("SIGTERM");
-  if (await settledWithin(runs, graceMs)) return;
-  const stubborn = runs.filter((run) => live.has(run));
+  if (runs.length > 0) await settledWithin(runs, graceMs);
+  // From here on nothing gets a grace period, including late arrivals.
+  terminatingWith = "SIGKILL";
+  const stubborn = [...live];
+  if (stubborn.length === 0) return;
   for (const run of stubborn) run.signal("SIGKILL");
   await settledWithin(stubborn, killWaitMs);
 }

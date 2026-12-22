@@ -58,6 +58,9 @@ export function installShutdownHandlers(options: ShutdownHandlerOptions): void {
     stop().then(
       () => {
         clearTimeout(timer);
+        // A request admitted before close() can spawn its CLI after stop()'s
+        // sweep; its detached group would outlive us.
+        killActiveRuns();
         finish(0);
       },
       (error: unknown) => {
