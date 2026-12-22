@@ -43,13 +43,21 @@ function refusal(stat: fs.Stats): string | null {
 export function readCredentialFile(file: string): Map<string, StoredCredential> {
   const restored = new Map<string, StoredCredential>();
   try {
-    // lstat, not stat: a symlink is refused instead of followed.
-    const reason = refusal(fs.lstatSync(file));
-    if (reason) {
-      console.warn(`[Auth] Ignoring saved credentials: ${reason}`);
-      return restored;
+    // O_NOFOLLOW refuses a symlink, and checking the opened descriptor rather
+    // than the path leaves no window to swap the file between check and read.
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    let text: string;
+    try {
+      const reason = refusal(fs.fstatSync(fd));
+      if (reason) {
+        console.warn(`[Auth] Ignoring saved credentials: ${reason}`);
+        return restored;
+      }
+      text = fs.readFileSync(fd, "utf-8");
+    } finally {
+      fs.closeSync(fd);
     }
-    const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as { version?: unknown; credentials?: unknown };
+    const parsed = JSON.parse(text) as { version?: unknown; credentials?: unknown };
     if (parsed?.version !== FILE_VERSION || !parsed.credentials || typeof parsed.credentials !== "object") {
       console.warn("[Auth] Ignoring saved credentials: unrecognized file format");
       return restored;
@@ -59,7 +67,10 @@ export function readCredentialFile(file: string): Map<string, StoredCredential> 
       if (credential) restored.set(engine, credential);
     }
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") {
+      console.warn("[Auth] Ignoring saved credentials: it is a symbolic link");
+    } else if (code !== "ENOENT") {
       // The message of a JSON or fs error never contains the file's contents.
       console.warn(`[Auth] Ignoring saved credentials: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -78,11 +89,14 @@ export function writeCredentialFile(file: string, credentials: ReadonlyMap<strin
   }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
+  // A leftover from a crashed process is cleared so the exclusive create below
+  // can succeed; "wx" then refuses anything planted there since, symlink included.
+  fs.rmSync(tmp, { force: true });
   try {
     fs.writeFileSync(
       tmp,
       JSON.stringify({ version: FILE_VERSION, credentials: Object.fromEntries(credentials) }),
-      { mode: 0o600 },
+      { mode: 0o600, flag: "wx" },
     );
     // writeFileSync applies `mode` only on create, and through the umask.
     fs.chmodSync(tmp, 0o600);

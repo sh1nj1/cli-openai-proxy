@@ -76,7 +76,7 @@ describe("credential-file", () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.symlinkSync(target, file);
     assert.equal(readCredentialFile(file).size, 0);
-    assert.match(warnings[0], /not a regular file/);
+    assert.match(warnings[0], /symbolic link/);
   });
 
   test("a file owned by another user is refused", (t) => {
@@ -125,6 +125,33 @@ describe("credential-file", () => {
       nullGateway: { envVar: "A", value: "v", gateway: null },
     }));
     assert.deepEqual([...readCredentialFile(file).keys()], ["claude"]);
+  });
+
+  test("a directory in place of the file is refused", () => {
+    fs.mkdirSync(file, { recursive: true });
+    assert.equal(readCredentialFile(file).size, 0);
+    assert.match(warnings[0], /not a regular file/);
+  });
+
+  test("a stale temp file, even a symlink, is replaced rather than written through", () => {
+    const target = path.join(dir, "elsewhere");
+    fs.writeFileSync(target, "untouched");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.symlinkSync(target, `${file}.${process.pid}.tmp`);
+    writeCredentialFile(file, new Map([["claude", CLAUDE]]));
+    assert.equal(fs.readFileSync(target, "utf-8"), "untouched");
+    assert.equal(readCredentialFile(file).get("claude")?.value, "token-a");
+  });
+
+  test("a temp path planted after clean-up is not written through", (t) => {
+    const target = path.join(dir, "elsewhere");
+    fs.writeFileSync(target, "untouched");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.symlinkSync(target, `${file}.${process.pid}.tmp`);
+    // Simulate the race: the clean-up runs but the planted link survives it.
+    t.mock.method(fs, "rmSync", () => {});
+    assert.throws(() => writeCredentialFile(file, new Map([["claude", CLAUDE]])), /EEXIST/);
+    assert.equal(fs.readFileSync(target, "utf-8"), "untouched");
   });
 
   test("a failed write cleans up its temp file and reports the failure", (t) => {
