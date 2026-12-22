@@ -20,7 +20,18 @@ import { CodexJsonlParser } from "./codex-jsonl-parser.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
-import { codexFailureMessage, CodexStderrFilter, type FilteredStderr } from "./codex-stderr-noise.js";
+import {
+  codexFailureMessage,
+  CodexStderrFilter,
+  type CodexStderrNoise,
+  type FilteredStderr,
+} from "./codex-stderr-noise.js";
+
+const CODEX_NOISE_NOTICES: Record<CodexStderrNoise, string> = {
+  teardown: "Ignoring Codex session teardown notices (not a run failure)",
+  code_mode_transport:
+    "Codex code-mode host transport dropped a tool call; the model received the failure (not a run failure)",
+};
 import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
 import { claudeLimitObserver, sharedClaudeToken } from "../usage/claude-limits.js";
 import { getProvisionedAuthEnv, getProvisionedCredential } from "../auth/token-store.js";
@@ -101,9 +112,9 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   // The main chain's per-call usage, which the terminal result does not carry.
   private readonly claudeContext = new ClaudeContextTracker();
   private turnEnded = false;
-  // One notice per run keeps a dropped Codex teardown line traceable without
-  // repeating it (or the thread id it carries) in the log.
-  private teardownNoiseNoted = false;
+  // One notice per kind per run keeps a dropped Codex noise line traceable
+  // without repeating it (or the ids it carries) in the log.
+  private readonly noisesNoted = new Set<CodexStderrNoise>();
   private readonly stderrFilter = new CodexStderrFilter();
 
   private readonly model?: string;
@@ -369,9 +380,10 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   }
 
   private logStderr({ text, dropped }: FilteredStderr): void {
-    if (dropped > 0 && !this.teardownNoiseNoted) {
-      this.teardownNoiseNoted = true;
-      console.warn("[PaperclipRunner] Ignoring Codex session teardown notices (not a run failure)");
+    for (const noise of dropped) {
+      if (this.noisesNoted.has(noise)) continue;
+      this.noisesNoted.add(noise);
+      console.warn(`[PaperclipRunner] ${CODEX_NOISE_NOTICES[noise]}`);
     }
     if (text) console.error("[PaperclipRunner stderr]:", text);
   }

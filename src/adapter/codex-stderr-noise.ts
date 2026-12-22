@@ -1,15 +1,30 @@
 /**
  * Codex stderr lines that describe no failure of the run.
  *
- * While a `codex exec` session shuts down, a late history write can find its
- * thread already unregistered and log an ERROR. The turn is over by then: the
- * line appears on runs that exit 0 just as on ones that fail. Left alone it
- * reads as a proxy error in the log, and — because the adapter reports the
- * first stderr line of a nonzero exit as the run's error — it replaces the
+ * Codex logs them at ERROR, yet the run goes on (or is already over). Left
+ * alone they read as proxy errors in the log, and — because the adapter reports
+ * the first stderr line of a nonzero exit as the run's error — they replace the
  * real cause in the response a caller sees.
  */
-const TEARDOWN_NOISE_RE =
-  /^\d{4}-\d{2}-\d{2}T\S+\s+ERROR\s+codex_core::session:\s+failed to record rollout items:\s+thread\s+\S+\s+not found$/;
+export type CodexStderrNoise = "teardown" | "code_mode_transport";
+
+const NOISE_RES: ReadonlyArray<readonly [CodexStderrNoise, RegExp]> = [
+  // While a `codex exec` session shuts down, a late history write can find its
+  // thread already unregistered. The turn is over by then: the line appears on
+  // runs that exit 0 just as on ones that fail.
+  [
+    "teardown",
+    /^\d{4}-\d{2}-\d{2}T\S+\s+ERROR\s+codex_core::session:\s+failed to record rollout items:\s+thread\s+\S+\s+not found$/,
+  ],
+  // The connection to Codex's code-mode host dropped mid-call (e.g. the host
+  // reset the HTTP/2 stream), so that one tool call answered UNAVAILABLE. The
+  // tool router hands the failure back to the model as the call's result and
+  // the turn continues; whether the run fails is up to what follows.
+  [
+    "code_mode_transport",
+    /^\d{4}-\d{2}-\d{2}T\S+\s+ERROR\s+codex_core::tools::router:\s+error=gRPC code-mode execution failed:\s+code:\s+'The service is currently unavailable',\s+message:\s+"code-mode host transport failed"/,
+  ],
+];
 
 // The adapter's own benign prefixes: it falls back to one of these when stderr
 // holds nothing else, so they are no better an explanation than the noise.
@@ -19,24 +34,26 @@ function nonEmptyLines(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
-export function isCodexTeardownNoise(line: string): boolean {
-  return TEARDOWN_NOISE_RE.test(line.trim());
+/** Which kind of noise the line is, or null when it may explain a failure. */
+export function codexStderrNoise(line: string): CodexStderrNoise | null {
+  const trimmed = line.trim();
+  return NOISE_RES.find(([, re]) => re.test(trimmed))?.[0] ?? null;
 }
 
 // A partial line longer than this is logged as it stands: nothing that long is
-// a teardown notice, and a stream that never breaks a line must not pile up.
+// a noise line, and a stream that never breaks a line must not pile up.
 const MAX_PARTIAL_LINE = 64 * 1024;
 
 export interface FilteredStderr {
   /** What is worth logging. */
   text: string;
-  /** How many teardown notices were left out. */
-  dropped: number;
+  /** The kind of each line left out, in order. */
+  dropped: CodexStderrNoise[];
 }
 
 /**
- * Filters teardown notices out of one run's stderr. Chunks arrive cut at
- * arbitrary bytes, so a notice can straddle two of them; only whole lines are
+ * Filters noise lines out of one run's stderr. Chunks arrive cut at
+ * arbitrary bytes, so a line can straddle two of them; only whole lines are
  * judged, and the unfinished tail waits for the rest of its line.
  */
 export class CodexStderrFilter {
@@ -63,22 +80,27 @@ export class CodexStderrFilter {
 }
 
 function filterLines(rawLines: string[]): FilteredStderr {
-  const lines = rawLines.map((line) => line.trim()).filter(Boolean);
-  const kept = lines.filter((line) => !isCodexTeardownNoise(line));
-  return { text: kept.join("\n"), dropped: lines.length - kept.length };
+  const kept: string[] = [];
+  const dropped: CodexStderrNoise[] = [];
+  for (const line of rawLines.map((raw) => raw.trim()).filter(Boolean)) {
+    const noise = codexStderrNoise(line);
+    if (noise) dropped.push(noise);
+    else kept.push(line);
+  }
+  return { text: kept.join("\n"), dropped };
 }
 
 /**
  * The message a failed codex run should surface. Returns the adapter's message
- * unless that is teardown noise; then the first stderr line that does explain
+ * unless that is noise; then the first stderr line that does explain
  * something, or undefined when stderr has none.
  */
 export function codexFailureMessage(errorMessage: string | null | undefined, stderr: unknown): string | undefined {
   const message = errorMessage?.trim();
   if (!message) return undefined;
-  if (!isCodexTeardownNoise(message)) return message;
+  if (!codexStderrNoise(message)) return message;
   if (typeof stderr !== "string") return undefined;
   return nonEmptyLines(stderr).find(
-    (line) => !isCodexTeardownNoise(line) && !ADAPTER_BENIGN_RES.some((re) => re.test(line)),
+    (line) => !codexStderrNoise(line) && !ADAPTER_BENIGN_RES.some((re) => re.test(line)),
   );
 }

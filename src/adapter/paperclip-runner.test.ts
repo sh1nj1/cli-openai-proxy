@@ -637,6 +637,44 @@ test("a failed codex run with only a teardown notice reports its exit code", asy
   assert.equal(error?.message, "Paperclip adapter run failed (exit code 1)");
 });
 
+// Shaped like the line Codex logs when its code-mode host resets the HTTP/2
+// stream of an in-flight tool call; the model gets the failure and goes on.
+const codeModeResetNotice =
+  "2026-01-02T03:04:05.123456Z ERROR codex_core::tools::router: error=gRPC code-mode execution failed: " +
+  "code: 'The service is currently unavailable', message: \"code-mode host transport failed\", " +
+  "source: tonic::transport::Error(Transport, hyper::Error(Http2, Error { kind: Reset(StreamId(251), CANCEL, Remote) }))";
+
+test("a code-mode transport failure on a successful run is a warning, not an error", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  const runner = codexRunner(async (ctx) => {
+    await ctx.onLog("stderr", `${codeModeResetNotice}\n${codeModeResetNotice}\n${teardownNotice}\n`);
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+  });
+
+  const { code, results, error } = await runToClose(runner);
+
+  assert.equal(code, 0);
+  assert.equal(error, undefined);
+  assert.equal(results[0].result, "done");
+  assert.equal(errors.mock.callCount(), 0, "the dropped tool call never reaches the error log");
+  const notices = warnings.mock.calls.map((call) => String(call.arguments[0]));
+  assert.equal(notices.length, 2, "one notice per kind per run");
+  assert.match(notices[0], /code-mode host transport/);
+  assert.match(notices[1], /teardown/);
+  assert.ok(notices.every((notice) => !/StreamId|251/.test(notice)), "variable transport detail is not repeated");
+});
+
+test("a failed codex run reports its cause, not a code-mode transport failure", async () => {
+  const { error } = await runToClose(codexRunner(async () => ({
+    exitCode: 1, signal: null, timedOut: false, sessionId: "s", summary: "",
+    errorMessage: codeModeResetNotice,
+    resultJson: { stdout: "", stderr: `${codeModeResetNotice}\nstream disconnected before completion\n` },
+  })));
+
+  assert.equal(error?.message, "stream disconnected before completion");
+});
+
 test("codex-jsonl mode surfaces a timed-out adapter result as error", async () => {
   const timedOutExecute: AdapterExecute = async () => ({
     exitCode: 0, signal: null, timedOut: true, sessionId: "s", summary: "",
