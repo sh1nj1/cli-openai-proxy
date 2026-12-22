@@ -17,6 +17,9 @@ import type { CredentialGateway, StoredCredential } from "./types.js";
 
 let credentials = new Map<string, StoredCredential>();
 let restored = false;
+// The saved copy may differ from memory because a write failed; a later
+// deletion then rewrites it even when the engine is already gone from memory.
+let diskStale = false;
 
 /**
  * The live map, restored from the saved copy on first use. Lazy rather than a
@@ -31,10 +34,17 @@ function store(): Map<string, StoredCredential> {
   return credentials;
 }
 
-function save(): void {
+/** Mirror memory to the saved copy; throws when that fails. */
+function persist(): void {
   if (!persistsCredentials()) return;
+  diskStale = true;
+  writeCredentialFile(getCredentialsFile(), credentials);
+  diskStale = false;
+}
+
+function save(): void {
   try {
-    writeCredentialFile(getCredentialsFile(), credentials);
+    persist();
   } catch (err) {
     // The login itself succeeded and still works for the life of this process.
     console.warn(`[Auth] Could not save credentials: ${(err as Error).message}`);
@@ -63,12 +73,16 @@ export function hasInjectableCredential(engine: string): boolean {
   return trustsCompletionCallers() && store().has(engine);
 }
 
+/**
+ * Forget `engine`'s credential. Unlike a login, a failed write is thrown: a
+ * saved copy left behind would be restored after the next restart, so the
+ * caller must not be told it is gone. Memory is cleared regardless, and calling
+ * again retries the write.
+ */
 export function clearCredential(engine: string): boolean {
   const cleared = store().delete(engine);
-  if (cleared) {
-    save();
-    notifyCredentialChange();
-  }
+  if (cleared) notifyCredentialChange();
+  if (cleared || diskStale) persist();
   return cleared;
 }
 
@@ -83,6 +97,7 @@ export function clearAllCredentials(): void {
 export function simulateRestart(): void {
   credentials = new Map();
   restored = false;
+  diskStale = false;
 }
 
 /**

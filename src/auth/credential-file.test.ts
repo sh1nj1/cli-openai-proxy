@@ -107,11 +107,25 @@ describe("credential-file", () => {
     assert.ok(warnings.every(w => !w.includes("token-a")));
   });
 
+  // JSON.parse quotes the text around a syntax error; here that text is a secret.
+  test("a syntax error does not echo the parser's excerpt of the file", () => {
+    writeRaw('{"version":1,"credentials":{"claude":{"envVar":"X","value":token-a"}}}');
+    assert.equal(readCredentialFile(file).size, 0);
+    assert.deepEqual(warnings, ["[Auth] Ignoring saved credentials: it is not valid JSON"]);
+  });
+
+  test("a read failure is reported by its code alone", (t) => {
+    writeRaw(saved({ claude: CLAUDE }));
+    t.mock.method(fs, "readFileSync", () => { throw Object.assign(new Error("EIO: token-a"), { code: "EIO" }); });
+    assert.equal(readCredentialFile(file).size, 0);
+    assert.deepEqual(warnings, ["[Auth] Ignoring saved credentials: it could not be read (EIO)"]);
+  });
+
   test("a non-Error failure is still reported", (t) => {
     writeRaw(saved({ claude: CLAUDE }));
     t.mock.method(fs, "readFileSync", () => { throw "boom"; });
     assert.equal(readCredentialFile(file).size, 0);
-    assert.match(warnings[0], /boom/);
+    assert.match(warnings[0], /could not be read \(unknown error\)/);
   });
 
   test("malformed entries are dropped while well-formed ones survive", () => {

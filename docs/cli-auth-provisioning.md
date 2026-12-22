@@ -347,7 +347,10 @@ credential was installed after it. That submission answers `session_cancelled`.
 Forget a credential this API provisioned: `{ "engine": "claude", "cleared": true }`.
 Only affects credentials the proxy holds — a CLI that persists its own is left
 alone, since logging that out is the CLI's own concern. With
-`AUTH_PERSIST_CREDENTIALS` the saved copy is removed too.
+`AUTH_PERSIST_CREDENTIALS` the saved copy is removed too; if that write fails
+the response is `500` with code `credential_not_removed` (the credential is no
+longer used by this process, but would come back after a restart), and
+repeating the request retries the removal.
 
 ## The completion-side signal
 

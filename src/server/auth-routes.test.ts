@@ -1,6 +1,6 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Request, Response } from "express";
@@ -15,6 +15,7 @@ import {
   initAuthAdmin,
 } from "./auth-routes.js";
 import { authMiddleware, initAuth } from "./auth.js";
+import { CREDENTIALS_FILE_VAR, PERSIST_CREDENTIALS_VAR } from "../config.js";
 import { engineRegistry } from "../auth/registry.js";
 import { resetSessions } from "../auth/session-manager.js";
 import { clearAllCredentials, setCredential } from "../auth/token-store.js";
@@ -535,5 +536,26 @@ describe("auth-routes", () => {
     const second = fakeRes();
     handleForgetCredential(fakeReq({ params: { engine: "fake" } as any }), second);
     assert.deepEqual(second.payload, { engine: "fake", cleared: false });
+  });
+
+  test("a credential whose saved copy cannot be removed is not reported as cleared", (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "auth-routes-"));
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    process.env[CREDENTIALS_FILE_VAR] = path.join(dir, "credentials.json");
+    t.after(() => {
+      delete process.env[PERSIST_CREDENTIALS_VAR];
+      delete process.env[CREDENTIALS_FILE_VAR];
+      rmSync(dir, { recursive: true, force: true });
+    });
+    setCredential("fake", { envVar: "FAKE_TOKEN", value: "tok" });
+    const rm = t.mock.method(fs, "rmSync", () => { throw new Error(`EROFS: ${dir}`); });
+    const warn = t.mock.method(console, "warn", () => {});
+    const res = fakeRes();
+    handleForgetCredential(fakeReq({ params: { engine: "fake" } as any }), res);
+    rm.mock.restore();
+    assert.equal(res.statusCode, 500);
+    assert.equal(errorOf(res).code, "credential_not_removed");
+    assert.ok(!errorOf(res).message.includes(dir));
+    assert.match(String(warn.mock.calls[0].arguments[0]), /EROFS/);
   });
 });

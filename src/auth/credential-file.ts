@@ -67,12 +67,14 @@ export function readCredentialFile(file: string): Map<string, StoredCredential> 
       if (credential) restored.set(engine, credential);
     }
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
     if (code === "ELOOP") {
       console.warn("[Auth] Ignoring saved credentials: it is a symbolic link");
     } else if (code !== "ENOENT") {
-      // The message of a JSON or fs error never contains the file's contents.
-      console.warn(`[Auth] Ignoring saved credentials: ${err instanceof Error ? err.message : String(err)}`);
+      // Fixed text only: JSON.parse quotes the input around a syntax error, and
+      // here that input is the secret.
+      const reason = err instanceof SyntaxError ? "it is not valid JSON" : `it could not be read (${code ?? "unknown error"})`;
+      console.warn(`[Auth] Ignoring saved credentials: ${reason}`);
     }
   }
   return restored;

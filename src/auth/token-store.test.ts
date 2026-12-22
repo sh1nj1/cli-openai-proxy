@@ -216,6 +216,41 @@ describe("token-store across a restart", () => {
     assert.strictEqual(fs.existsSync(file), false);
   });
 
+  test("a failed removal is reported, the credential stops being used, and a retry removes it", (t) => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    setCredential("claude", CLAUDE);
+    setCredential("codex_custom", { envVar: "CODEX_CUSTOM_API_KEY", value: "k", gateway: { baseUrl: "https://g.example/v1" } });
+    const rename = t.mock.method(fs, "renameSync", () => { throw new Error("EROFS: read-only file system"); });
+    assert.throws(() => clearCredential("claude"), /EROFS/);
+    assert.deepStrictEqual(getProvisionedAuthEnv("claude"), {});
+
+    // Still failing: the engine is gone from memory, yet the retry still tries the disk.
+    assert.throws(() => clearCredential("claude"), /EROFS/);
+
+    rename.mock.restore();
+    assert.strictEqual(clearCredential("claude"), false);
+    // Nothing left to reconcile, so a further call does not touch the disk.
+    const write = t.mock.method(fs, "renameSync");
+    assert.strictEqual(clearCredential("claude"), false);
+    assert.strictEqual(write.mock.callCount(), 0);
+    simulateRestart();
+    assert.strictEqual(hasCredential("claude"), false);
+    assert.strictEqual(hasCredential("codex_custom"), true);
+  });
+
+  test("a failed login save is reconciled by a later removal", (t) => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    setCredential("claude", CLAUDE);
+    const rename = t.mock.method(fs, "renameSync", () => { throw new Error("EROFS: read-only file system"); });
+    t.mock.method(console, "warn", () => {});
+    setCredential("codex_custom", { envVar: "CODEX_CUSTOM_API_KEY", value: "k", gateway: { baseUrl: "https://g.example/v1" } });
+    rename.mock.restore();
+    // Deleting an engine that was never held still rewrites the stale copy.
+    assert.strictEqual(clearCredential("codex"), false);
+    simulateRestart();
+    assert.strictEqual(hasCredential("codex_custom"), true);
+  });
+
   test("a login survives a failed save for the life of the process", (t) => {
     process.env[PERSIST_CREDENTIALS_VAR] = "1";
     // A directory where the file should be makes the final rename fail.
