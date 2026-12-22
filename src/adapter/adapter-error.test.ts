@@ -37,3 +37,43 @@ describe("adapter-error: engine auth classification", () => {
     assert.equal(shape.engine, undefined);
   });
 });
+
+describe("adapter-error: model capacity is not a usage limit", () => {
+  const capacity = "Selected model is at capacity. Please try a different model.";
+
+  test("a codex model at capacity is a transient rate_limit_exceeded, not insufficient_quota", () => {
+    const shape = openaiErrorFromError(
+      adapterRunError(capacity, failed({ errorCode: "provider_quota", errorFamily: "provider_quota" }), "codex"),
+    );
+    assert.equal(shape.status, 429);
+    assert.equal(shape.code, "rate_limit_exceeded");
+    assert.equal(shape.type, "rate_limit_exceeded");
+  });
+
+  test("stream retries that end at capacity are classified the same way", () => {
+    const message = `Reconnecting... 5/5 (${capacity})`;
+    const shape = openaiErrorFromError(adapterRunError(message, failed({ errorFamily: "provider_quota" }), "codex"));
+    assert.equal(shape.code, "rate_limit_exceeded");
+  });
+
+  test("a real usage limit stays insufficient_quota", () => {
+    const limit = "You've hit your usage limit for GPT-5. Switch to another model now, or try again at 4:10 PM.";
+    const shape = openaiErrorFromError(adapterRunError(limit, failed({ errorCode: "provider_quota" }), "codex"));
+    assert.equal(shape.code, "insufficient_quota");
+  });
+
+  test("a dated reset keeps the quota classification even beside capacity wording", () => {
+    const retryNotBefore = new Date(Date.now() + 60_000).toISOString();
+    const shape = openaiErrorFromError(
+      adapterRunError(capacity, failed({ errorCode: "provider_quota", retryNotBefore }), "codex"),
+    );
+    assert.equal(shape.code, "insufficient_quota");
+    assert.ok((shape.retryAfterSeconds ?? 0) > 0);
+  });
+
+  test("an internal failure stays a 500 server_error", () => {
+    const shape = openaiErrorFromError(adapterRunError("Codex exited with code 1", failed({}), "codex"));
+    assert.equal(shape.status, 500);
+    assert.equal(shape.type, "server_error");
+  });
+});
