@@ -16,6 +16,7 @@ import {
 } from "./routes.js";
 import { HEALTH_PATH, HEALTH_READY_PATH } from "./health.js";
 import { startRuntimeManifest, stopRuntimeManifest, trackInFlightCompletion } from "./runtime-manifest.js";
+import { terminateActiveRuns } from "../adapter/run-registry.js";
 import { initAuth, authMiddleware } from "./auth.js";
 import {
   AUTH_PROVISIONING_PREFIX,
@@ -435,7 +436,32 @@ export async function startServer(config: ServerConfig): Promise<Server> {
 /**
  * Stop the HTTP server
  */
-export async function stopServer(): Promise<void> {
+export interface StopServerOptions {
+  /** How long a CLI child may take to exit after SIGTERM before it is SIGKILLed. */
+  runGraceMs?: number;
+  /** How long to wait for a SIGKILLed child to be reaped. */
+  runKillWaitMs?: number;
+  /** How long remaining requests may finish before their sockets are destroyed. */
+  drainMs?: number;
+}
+
+// Sized so tunnel.stop()'s 5s grace plus both of these fit well inside the
+// installed units' TimeoutStopSec=30.
+const RUN_GRACE_MS = 5_000;
+const RUN_KILL_WAIT_MS = 2_000;
+const DRAIN_MS = 1_000;
+
+/** Waits for closing, at most ms; never rejects (closing's error is read elsewhere). */
+async function drainWithin(closing: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  await Promise.race([closing.catch(() => undefined), timeout]);
+  clearTimeout(timer);
+}
+
+export async function stopServer(options: StopServerOptions = {}): Promise<void> {
   const server = serverInstance;
   // Start draining before any await so shutdown cannot admit a new auth
   // session while provisioning waits for a bounded network fetch.
@@ -452,9 +478,23 @@ export async function stopServer(): Promise<void> {
 
   // Also module state: the refetch timer and registered manifest URL would
   // otherwise survive into (and act during) the next startServer().
+  // close() only waits: a streaming completion ends when its CLI does, and an
+  // agent run is unbounded by default, so nothing else would end it. Stop the
+  // children, give their error responses (and any short request) a moment to
+  // flush, then drop whatever is still open (proxied worker streams, slow clients).
+  const forceDrain = (async () => {
+    await terminateActiveRuns(
+      options.runGraceMs ?? RUN_GRACE_MS,
+      options.runKillWaitMs ?? RUN_KILL_WAIT_MS,
+    );
+    await drainWithin(closing, options.drainMs ?? DRAIN_MS);
+    server?.closeAllConnections();
+  })();
+
   const [provisioningResult, closeResult] = await Promise.allSettled([
     shutdownProvisioning(),
     closing,
+    forceDrain,
   ]);
 
   // A request already executing when close() began can finish session creation

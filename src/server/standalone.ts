@@ -18,6 +18,7 @@ import { createPlatformProvisioner } from "../isolation/provisioner-client.js";
 import { UserWorkerProxy } from "../isolation/worker-proxy.js";
 import { captureTunnelSecrets, prepareTunnelFromEnv } from "../tunnel/index.js";
 import { setRuntimeSlotsMax } from "./runtime-manifest.js";
+import { installShutdownHandlers } from "./shutdown.js";
 
 const DEFAULT_PORT = 3456;
 
@@ -126,16 +127,12 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // Handle graceful shutdown
-  const shutdown = async () => {
-    console.log("\nShutting down...");
-    await tunnel?.stop();
-    await stopServer();
-    process.exit(0);
-  };
-
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  installShutdownHandlers({
+    stop: async () => {
+      await tunnel?.stop();
+      await stopServer();
+    },
+  });
 }
 
 main().catch((err) => {

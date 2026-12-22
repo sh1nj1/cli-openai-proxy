@@ -252,7 +252,8 @@ every in-flight upload and retry backoff, then sends each job's
 the terminal `end`/`error` — as one final batch. The terminal event is never
 queued behind a slow retry, and the final batch may repeat seqs Collavre has
 already stored (dedupe by `seq`, as for retries). Uploads still running when
-the grace period ends are aborted.
+the grace period ends are aborted. The HTTP server then ends any CLI run still
+alive (SIGTERM, then SIGKILL) — see "Shutdown" in ARCHITECTURE.md.
 
 Responses:
 
