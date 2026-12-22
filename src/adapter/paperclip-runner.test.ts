@@ -1421,3 +1421,59 @@ test("a killed run that still finished closes as a success", async () => {
   assert.equal(code, 0);
   assert.equal(warnings.filter((w) => /run cancelled/.test(w)).length, 0, "a completed run was not cancelled");
 });
+
+/** Runs `execute` on a runner that is killed only after the adapter has settled. */
+async function runKilledLate(execute: AdapterExecute): Promise<{ errors: Error[]; code: number | null; warnings: string[] }> {
+  const runner = new PaperclipRunner(
+    execute,
+    { engine: "cli", command: "codex" },
+    { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: [], engine: "codex" },
+  );
+  // Cleanup is the first await after the adapter settles, so a client disconnect
+  // landing here is the latest kill() that can still race the terminal events.
+  const internals = runner as unknown as { cleanupRunDirectories: (home?: string) => Promise<void> };
+  const cleanup = internals.cleanupRunDirectories.bind(runner);
+  internals.cleanupRunDirectories = async (home) => { runner.kill(); await cleanup(home); };
+  const errors: Error[] = [];
+  const warnings: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.join(" ")); };
+  try {
+    const closed = new Promise<number | null>((resolve) => {
+      runner.on("error", (e: Error) => { errors.push(e); });
+      runner.on("close", (code: number | null) => resolve(code));
+    });
+    await runner.start("hi", {});
+    return { errors, code: await closed, warnings };
+  } finally {
+    console.warn = realWarn;
+  }
+}
+
+test("a kill() after a codex run already failed still reports the failure", async () => {
+  const { errors, code, warnings } = await runKilledLate(async () => ({
+    exitCode: 1, signal: null, timedOut: false, sessionId: "s", summary: "",
+    errorMessage: "usage limit reached", errorCode: "codex_harness_crash",
+    errorFamily: "transient_upstream",
+  }));
+
+  assert.equal(errors.length, 1, "a failure that preceded the kill is not masked");
+  assert.match(errors[0].message, /usage limit reached/);
+  assert.equal(code, 1);
+  assert.equal(warnings.filter((w) => /run cancelled/.test(w)).length, 0);
+});
+
+test("a kill() after the adapter already threw still reports the error", async () => {
+  const { errors, code, warnings } = await runKilledLate(async () => { throw new Error("spawn failed"); });
+
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].message, "spawn failed");
+  assert.equal(code, 1);
+  assert.equal(warnings.filter((w) => /run cancelled/.test(w)).length, 0);
+});
+
+test("a cancelled run keeps the masked failure reason in its warning", async () => {
+  const { warnings } = await runKilled(async () => { throw new Error("spawn aborted"); }, "codex");
+
+  assert.ok(warnings.some((w) => /codex run cancelled before it finished: spawn aborted/.test(w)));
+});
