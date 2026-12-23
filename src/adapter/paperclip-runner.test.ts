@@ -699,6 +699,7 @@ test("a tool call refused for its approval arguments is a warning, not an error"
 async function codexConfigFor(
   baseConfig: Record<string, unknown>,
   configToml = "",
+  engine: "codex" | "codex_custom" = "codex",
 ): Promise<Record<string, unknown>> {
   const home = await mkdtemp(path.join(tmpdir(), "codex-home-"));
   const previous = { CODEX_HOME: process.env.CODEX_HOME, PAPERCLIP_HOME: process.env.PAPERCLIP_HOME };
@@ -713,7 +714,7 @@ async function codexConfigFor(
         return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
       },
       baseConfig,
-      { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: ["--skip-git-repo-check"], engine: "codex" },
+      { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: ["--skip-git-repo-check"], engine },
     ));
     return config;
   } finally {
@@ -740,6 +741,28 @@ test("a codex run without approvals tells the model to omit approval arguments",
 test("a codex run keeps the operator's developer instructions", async () => {
   const config = await codexConfigFor(bypassConfig, 'developer_instructions = "Answer in Korean."\n');
   assert.deepEqual(config.extraArgs, ["--skip-git-repo-check"]);
+});
+
+test("a codex_custom run without approvals gets the same guidance", async () => {
+  const previousTrust = process.env[TRUST_COMPLETION_CALLERS_VAR];
+  process.env[TRUST_COMPLETION_CALLERS_VAR] = "1";
+  clearAllCredentials();
+  setCredential("codex_custom", {
+    envVar: "CODEX_CUSTOM_API_KEY",
+    value: "test-key",
+    gateway: { baseUrl: "https://gateway.example/v1" },
+  });
+  try {
+    const config = await codexConfigFor(bypassConfig, "", "codex_custom");
+    const extraArgs = config.extraArgs as string[];
+    assert.deepEqual(extraArgs.slice(0, 2), ["--skip-git-repo-check", "-c"]);
+    assert.match(extraArgs[2], /^developer_instructions=".*justification.*"$/);
+    assert.equal(extraArgs.length, 3);
+  } finally {
+    clearAllCredentials();
+    if (previousTrust === undefined) delete process.env[TRUST_COMPLETION_CALLERS_VAR];
+    else process.env[TRUST_COMPLETION_CALLERS_VAR] = previousTrust;
+  }
 });
 
 test("a codex run that can ask for approval gets no such guidance", async () => {
