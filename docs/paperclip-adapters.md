@@ -161,6 +161,12 @@ bypass is per-adapter too: codex reads
 `dangerouslyBypassApprovalsAndSandbox` (claude's `dangerouslySkipPermissions`
 is ignored by codex).
 
+Codex still offers the model approval arguments when approvals are bypassed, and
+refuses a command that carries `justification` without `sandbox_permissions`. The
+runner therefore passes a short `developer_instructions` telling the model to
+omit them. It is left out when any Codex `config.toml` that may apply already
+mentions `developer_instructions`, because `-c` would replace that text.
+
 ## Collavre integration (no Collavre code changes)
 
 Configure an AI-agent User in Collavre:

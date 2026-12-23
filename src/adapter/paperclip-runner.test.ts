@@ -675,6 +675,101 @@ test("a failed codex run reports its cause, not a code-mode transport failure", 
   assert.equal(error?.message, "stream disconnected before completion");
 });
 
+test("a tool call refused for its approval arguments is a warning, not an error", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  const refused =
+    "2026-01-02T03:04:05.123456Z ERROR codex_core::tools::router: error=`justification` requires an explicit " +
+    '`sandbox_permissions`; use `sandbox_permissions: "require_escalated"` for unsandboxed execution, or omit `justification`.';
+
+  const { code, results, error } = await runToClose(codexRunner(async (ctx) => {
+    await ctx.onLog("stderr", `${refused}\n${refused}\n`);
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+  }));
+
+  assert.equal(code, 0);
+  assert.equal(error, undefined);
+  assert.equal(results[0].result, "done");
+  assert.equal(errors.mock.callCount(), 0);
+  assert.equal(warnings.mock.callCount(), 1, "one notice per run");
+  assert.match(String(warnings.mock.calls[0].arguments[0]), /approval arguments/);
+});
+
+/** The config a codex run hands its adapter, with CODEX_HOME holding `configToml`. */
+async function codexConfigFor(
+  baseConfig: Record<string, unknown>,
+  configToml = "",
+  engine: "codex" | "codex_custom" = "codex",
+): Promise<Record<string, unknown>> {
+  const home = await mkdtemp(path.join(tmpdir(), "codex-home-"));
+  const previous = { CODEX_HOME: process.env.CODEX_HOME, PAPERCLIP_HOME: process.env.PAPERCLIP_HOME };
+  process.env.CODEX_HOME = home;
+  process.env.PAPERCLIP_HOME = path.join(home, "paperclip");
+  try {
+    await writeFile(path.join(home, "config.toml"), configToml);
+    let config: Record<string, unknown> = {};
+    await runToClose(new PaperclipRunner(
+      async (ctx) => {
+        config = ctx.config;
+        return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+      },
+      baseConfig,
+      { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: ["--skip-git-repo-check"], engine },
+    ));
+    return config;
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+const bypassConfig = { engine: "cli", command: "codex", dangerouslyBypassApprovalsAndSandbox: true };
+
+test("a codex run without approvals tells the model to omit approval arguments", async () => {
+  const config = await codexConfigFor(bypassConfig);
+  const extraArgs = config.extraArgs as string[];
+
+  assert.deepEqual(extraArgs.slice(0, 2), ["--skip-git-repo-check", "-c"]);
+  assert.match(extraArgs[2], /^developer_instructions=".*justification.*"$/);
+  assert.equal(extraArgs.length, 3, "no approval or sandbox setting is passed along");
+  assert.equal(config.dangerouslyBypassApprovalsAndSandbox, true, "the permission policy is untouched");
+});
+
+test("a codex run keeps the operator's developer instructions", async () => {
+  const config = await codexConfigFor(bypassConfig, 'developer_instructions = "Answer in Korean."\n');
+  assert.deepEqual(config.extraArgs, ["--skip-git-repo-check"]);
+});
+
+test("a codex_custom run without approvals gets the same guidance", async () => {
+  const previousTrust = process.env[TRUST_COMPLETION_CALLERS_VAR];
+  process.env[TRUST_COMPLETION_CALLERS_VAR] = "1";
+  clearAllCredentials();
+  setCredential("codex_custom", {
+    envVar: "CODEX_CUSTOM_API_KEY",
+    value: "test-key",
+    gateway: { baseUrl: "https://gateway.example/v1" },
+  });
+  try {
+    const config = await codexConfigFor(bypassConfig, "", "codex_custom");
+    const extraArgs = config.extraArgs as string[];
+    assert.deepEqual(extraArgs.slice(0, 2), ["--skip-git-repo-check", "-c"]);
+    assert.match(extraArgs[2], /^developer_instructions=".*justification.*"$/);
+    assert.equal(extraArgs.length, 3);
+  } finally {
+    clearAllCredentials();
+    if (previousTrust === undefined) delete process.env[TRUST_COMPLETION_CALLERS_VAR];
+    else process.env[TRUST_COMPLETION_CALLERS_VAR] = previousTrust;
+  }
+});
+
+test("a codex run that can ask for approval gets no such guidance", async () => {
+  const config = await codexConfigFor({ engine: "cli", command: "codex" });
+  assert.deepEqual(config.extraArgs, ["--skip-git-repo-check"]);
+});
+
 test("codex-jsonl mode surfaces a timed-out adapter result as error", async () => {
   const timedOutExecute: AdapterExecute = async () => ({
     exitCode: 0, signal: null, timedOut: true, sessionId: "s", summary: "",

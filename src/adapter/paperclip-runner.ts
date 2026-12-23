@@ -20,6 +20,7 @@ import { CodexJsonlParser } from "./codex-jsonl-parser.js";
 import { classifyCodexRateLimit } from "./codex-rate-limit.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
+import { codexApprovalGuidanceArgs, codexConfigPaths } from "./codex-approval-guidance.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
 import {
   codexFailureMessage,
@@ -32,6 +33,8 @@ const CODEX_NOISE_NOTICES: Record<CodexStderrNoise, string> = {
   teardown: "Ignoring Codex session teardown notices (not a run failure)",
   code_mode_transport:
     "Codex code-mode host transport dropped a tool call; the model received the failure (not a run failure)",
+  approval_arguments:
+    "Codex refused a tool call over its approval arguments; the model received the correction (not a run failure)",
 };
 import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
 import { claudeLimitObserver, sharedClaudeToken } from "../usage/claude-limits.js";
@@ -215,6 +218,13 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
 
     // Desktop uses the local Claude transcript store. Server runs stay stateless.
     const extraArgs = this.cliFlags.filter(flag => !local || flag !== "--no-session-persistence");
+
+    if (this.outputMode === "codex-jsonl" && this.baseConfig.dangerouslyBypassApprovalsAndSandbox === true) {
+      const homes = codexCustomHome
+        ? [codexCustomHome]
+        : [localCodexHome, sharedCodexHome, managedCodexHome(sharedPaperclipHome)];
+      extraArgs.push(...await codexApprovalGuidanceArgs(codexConfigPaths(homes, cwd)));
+    }
 
     // Prompt input path is per-adapter:
     //  - task-context (claude-local): promptTemplate renders to "" (an unknown
