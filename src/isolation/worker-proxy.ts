@@ -264,6 +264,16 @@ function copyResponseHeaders(source: IncomingHttpHeaders, destination: Response)
   }
 }
 
+// Same in-band shape the worker's own stream uses once its 200 is flushed. No
+// [DONE] follows: the answer is truncated.
+const LOST_STREAM_EVENT = `data: ${JSON.stringify({
+  error: {
+    message: "User worker connection lost before the response completed",
+    type: "server_error",
+    code: "worker_unavailable" satisfies WorkerIsolationError["code"],
+  },
+})}\n\n`;
+
 export class UserWorkerProxy {
   private latestProvisioningGeneration: string | undefined;
   private latestIssuedProvisioningGeneration: string | undefined;
@@ -431,9 +441,15 @@ export class UserWorkerProxy {
 	      onAuthorizedProvisioningUrl,
 	    );
 	  }
+	  let streamTail = "";
 	  if (!bindingToFinalize) {
 	    res.status(workerResponse.statusCode ?? 502);
 	    copyResponseHeaders(workerResponse.headers, res);
+	    if (workerResponse.headers["content-type"]?.startsWith("text/event-stream")) {
+	      workerResponse.on("data", (chunk: Buffer) => {
+		streamTail = (streamTail + chunk.subarray(-2).toString("latin1")).slice(-2);
+	      });
+	    }
 	    workerResponse.pipe(res);
 	  }
 	  workerResponse.on("end", () => {
@@ -487,7 +503,15 @@ export class UserWorkerProxy {
 	      }
 	    }
 	    if (!res.headersSent) this.sendFailure(res, failure);
-            else res.destroy(error);
+	    else {
+	      if (!clientClosed) {
+		console.error(`[UserWorkerProxy] Worker ${target.accountName} connection lost mid-response: ${error.message}`);
+	      }
+	      // Only a stream cut between events can carry one more; anything else
+	      // is reset so the client cannot mistake it for a complete response.
+	      if (streamTail === "\n\n" && !res.destroyed) res.end(LOST_STREAM_EVENT);
+	      else res.destroy(error);
+	    }
             resolve();
           });
         },

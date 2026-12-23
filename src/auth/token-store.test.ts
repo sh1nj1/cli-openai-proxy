@@ -1,6 +1,9 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { TRUST_COMPLETION_CALLERS_VAR } from "../config.js";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { CREDENTIALS_FILE_VAR, PERSIST_CREDENTIALS_VAR, TRUST_COMPLETION_CALLERS_VAR } from "../config.js";
 import {
   clearAllCredentials,
   clearCredential,
@@ -10,6 +13,7 @@ import {
   hasCredential,
   hasInjectableCredential,
   setCredential,
+  simulateRestart,
 } from "./token-store.js";
 
 describe("token-store", () => {
@@ -149,5 +153,113 @@ describe("token-store", () => {
 
     assert.strictEqual(getProvisionedGateway("codex_custom"), null);
     assert.deepStrictEqual(getProvisionedAuthEnv("codex_custom"), {});
+  });
+});
+
+// Regression: an unattended OS upgrade restarted the proxy, the provisioned
+// Claude token went with the process, and the next run failed "Not logged in".
+describe("token-store across a restart", () => {
+  const CLAUDE = { envVar: "CLAUDE_CODE_OAUTH_TOKEN", value: "token-a" };
+  let dir: string;
+  let file: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "token-store-"));
+    file = path.join(dir, "credentials.json");
+    process.env[CREDENTIALS_FILE_VAR] = file;
+    process.env[TRUST_COMPLETION_CALLERS_VAR] = "1";
+    simulateRestart();
+  });
+  afterEach(() => {
+    delete process.env[PERSIST_CREDENTIALS_VAR];
+    delete process.env[CREDENTIALS_FILE_VAR];
+    delete process.env[TRUST_COMPLETION_CALLERS_VAR];
+    simulateRestart();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("by default nothing is written and a restart drops the credential", () => {
+    setCredential("claude", CLAUDE);
+    assert.strictEqual(fs.existsSync(file), false);
+    simulateRestart();
+    assert.strictEqual(hasCredential("claude"), false);
+    assert.deepStrictEqual(getProvisionedAuthEnv("claude"), {});
+  });
+
+  test("with persistence on, a provisioned credential still reaches runs after a restart", () => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    setCredential("claude", CLAUDE);
+    simulateRestart();
+    assert.strictEqual(hasInjectableCredential("claude"), true);
+    assert.deepStrictEqual(getProvisionedAuthEnv("claude"), { CLAUDE_CODE_OAUTH_TOKEN: "token-a" });
+  });
+
+  test("a restored credential is still withheld until callers are declared trusted", () => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    setCredential("claude", CLAUDE);
+    simulateRestart();
+    delete process.env[TRUST_COMPLETION_CALLERS_VAR];
+    assert.strictEqual(hasCredential("claude"), true);
+    assert.deepStrictEqual(getProvisionedAuthEnv("claude"), {});
+  });
+
+  test("a cleared credential does not come back after a restart", () => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    setCredential("claude", CLAUDE);
+    setCredential("codex_custom", { envVar: "CODEX_CUSTOM_API_KEY", value: "k", gateway: { baseUrl: "https://g.example/v1" } });
+    assert.strictEqual(clearCredential("claude"), true);
+    simulateRestart();
+    assert.strictEqual(hasCredential("claude"), false);
+    assert.deepStrictEqual(getProvisionedGateway("codex_custom"), { baseUrl: "https://g.example/v1" });
+
+    clearAllCredentials();
+    assert.strictEqual(fs.existsSync(file), false);
+  });
+
+  test("a failed removal is reported, the credential stops being used, and a retry removes it", (t) => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    setCredential("claude", CLAUDE);
+    setCredential("codex_custom", { envVar: "CODEX_CUSTOM_API_KEY", value: "k", gateway: { baseUrl: "https://g.example/v1" } });
+    const rename = t.mock.method(fs, "renameSync", () => { throw new Error("EROFS: read-only file system"); });
+    assert.throws(() => clearCredential("claude"), /EROFS/);
+    assert.deepStrictEqual(getProvisionedAuthEnv("claude"), {});
+
+    // Still failing: the engine is gone from memory, yet the retry still tries the disk.
+    assert.throws(() => clearCredential("claude"), /EROFS/);
+
+    rename.mock.restore();
+    assert.strictEqual(clearCredential("claude"), false);
+    // Nothing left to reconcile, so a further call does not touch the disk.
+    const write = t.mock.method(fs, "renameSync");
+    assert.strictEqual(clearCredential("claude"), false);
+    assert.strictEqual(write.mock.callCount(), 0);
+    simulateRestart();
+    assert.strictEqual(hasCredential("claude"), false);
+    assert.strictEqual(hasCredential("codex_custom"), true);
+  });
+
+  test("a failed login save is reconciled by a later removal", (t) => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    setCredential("claude", CLAUDE);
+    const rename = t.mock.method(fs, "renameSync", () => { throw new Error("EROFS: read-only file system"); });
+    t.mock.method(console, "warn", () => {});
+    setCredential("codex_custom", { envVar: "CODEX_CUSTOM_API_KEY", value: "k", gateway: { baseUrl: "https://g.example/v1" } });
+    rename.mock.restore();
+    // Deleting an engine that was never held still rewrites the stale copy.
+    assert.strictEqual(clearCredential("codex"), false);
+    simulateRestart();
+    assert.strictEqual(hasCredential("codex_custom"), true);
+  });
+
+  test("a login survives a failed save for the life of the process", (t) => {
+    process.env[PERSIST_CREDENTIALS_VAR] = "1";
+    // A directory where the file should be makes the final rename fail.
+    fs.mkdirSync(file);
+    const warn = t.mock.method(console, "warn", () => {});
+    setCredential("claude", CLAUDE);
+    assert.deepStrictEqual(getProvisionedAuthEnv("claude"), { CLAUDE_CODE_OAUTH_TOKEN: "token-a" });
+    const logged = warn.mock.calls.map(call => String(call.arguments[0]));
+    assert.ok(logged.some(line => line.includes("Could not save credentials")));
+    assert.ok(logged.every(line => !line.includes("token-a")));
   });
 });

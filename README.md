@@ -252,7 +252,9 @@ The same transport is available to other apps implementing the
 - **Image input** — OpenAI `image_url` parts (base64 data URLs) are materialized
   to temp files and handed to the CLI as inline links, so the agent can see them;
   works across all adapters
-- **OpenAI-shaped errors** — usage limits become `429 insufficient_quota`, an
+- **OpenAI-shaped errors** — usage limits become `429 insufficient_quota`, a
+  short-lived upstream rate limit becomes `429 rate_limit_exceeded` (the proxy
+  never replays the run; retrying is up to the caller), an
   unauthenticated CLI becomes `401 engine_unauthenticated`. `Retry-After` rides
   along only when the adapter reported a reset time; otherwise the `429` has no
   retry delay to advertise. Those statuses and headers apply to non-streaming
@@ -281,6 +283,7 @@ The same transport is available to other apps implementing the
 | `API_KEYS` | *(unset)* | Comma-separated Bearer tokens for callers. Unset = open access |
 | `AUTH_ADMIN_KEYS` | *(unset)* | Separate key set gating `/v1/auth/*`. Unset = those routes are disabled |
 | `AUTH_TRUST_COMPLETION_CALLERS` | *(unset)* | Declares completion callers trusted with a provisioned Claude credential |
+| `AUTH_PERSIST_CREDENTIALS` | *(unset)* | Keeps provisioned credentials across restarts in an owner-only file; see [docs/cli-auth-provisioning.md](docs/cli-auth-provisioning.md#keeping-credentials-across-restarts) |
 | `PROVISION_SYNC` | *(unset)* | Enables the `/v1/provision/*` agent-provisioning routes; see [docs/provisioning.md](docs/provisioning.md) |
 | `USER_WORKER_MODE` | *(unset)* | Route user-scoped APIs to isolated OS-user workers |
 | `USER_API_KEYS` | *(unset)* | JSON mapping of opaque caller keys to stable `tenantId` + `userId` |

@@ -1,0 +1,9 @@
+[Unit]
+Description=Shared resource limits for all cli-openai-proxy workers
+
+[Slice]
+# A worker's own MemoryMax cannot protect a host with less RAM than that, nor
+# one where several workers are busy at once. Capping them together makes the
+# kernel pick its victim among agent processes and leaves the rest of the host
+# (gateway, sshd, journald) memory to run in.
+MemoryMax=80%

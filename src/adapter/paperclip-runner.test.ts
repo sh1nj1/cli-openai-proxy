@@ -675,6 +675,101 @@ test("a failed codex run reports its cause, not a code-mode transport failure", 
   assert.equal(error?.message, "stream disconnected before completion");
 });
 
+test("a tool call refused for its approval arguments is a warning, not an error", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const warnings = t.mock.method(console, "warn", () => {});
+  const refused =
+    "2026-01-02T03:04:05.123456Z ERROR codex_core::tools::router: error=`justification` requires an explicit " +
+    '`sandbox_permissions`; use `sandbox_permissions: "require_escalated"` for unsandboxed execution, or omit `justification`.';
+
+  const { code, results, error } = await runToClose(codexRunner(async (ctx) => {
+    await ctx.onLog("stderr", `${refused}\n${refused}\n`);
+    return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+  }));
+
+  assert.equal(code, 0);
+  assert.equal(error, undefined);
+  assert.equal(results[0].result, "done");
+  assert.equal(errors.mock.callCount(), 0);
+  assert.equal(warnings.mock.callCount(), 1, "one notice per run");
+  assert.match(String(warnings.mock.calls[0].arguments[0]), /approval arguments/);
+});
+
+/** The config a codex run hands its adapter, with CODEX_HOME holding `configToml`. */
+async function codexConfigFor(
+  baseConfig: Record<string, unknown>,
+  configToml = "",
+  engine: "codex" | "codex_custom" = "codex",
+): Promise<Record<string, unknown>> {
+  const home = await mkdtemp(path.join(tmpdir(), "codex-home-"));
+  const previous = { CODEX_HOME: process.env.CODEX_HOME, PAPERCLIP_HOME: process.env.PAPERCLIP_HOME };
+  process.env.CODEX_HOME = home;
+  process.env.PAPERCLIP_HOME = path.join(home, "paperclip");
+  try {
+    await writeFile(path.join(home, "config.toml"), configToml);
+    let config: Record<string, unknown> = {};
+    await runToClose(new PaperclipRunner(
+      async (ctx) => {
+        config = ctx.config;
+        return { exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done" };
+      },
+      baseConfig,
+      { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: ["--skip-git-repo-check"], engine },
+    ));
+    return config;
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+const bypassConfig = { engine: "cli", command: "codex", dangerouslyBypassApprovalsAndSandbox: true };
+
+test("a codex run without approvals tells the model to omit approval arguments", async () => {
+  const config = await codexConfigFor(bypassConfig);
+  const extraArgs = config.extraArgs as string[];
+
+  assert.deepEqual(extraArgs.slice(0, 2), ["--skip-git-repo-check", "-c"]);
+  assert.match(extraArgs[2], /^developer_instructions=".*justification.*"$/);
+  assert.equal(extraArgs.length, 3, "no approval or sandbox setting is passed along");
+  assert.equal(config.dangerouslyBypassApprovalsAndSandbox, true, "the permission policy is untouched");
+});
+
+test("a codex run keeps the operator's developer instructions", async () => {
+  const config = await codexConfigFor(bypassConfig, 'developer_instructions = "Answer in Korean."\n');
+  assert.deepEqual(config.extraArgs, ["--skip-git-repo-check"]);
+});
+
+test("a codex_custom run without approvals gets the same guidance", async () => {
+  const previousTrust = process.env[TRUST_COMPLETION_CALLERS_VAR];
+  process.env[TRUST_COMPLETION_CALLERS_VAR] = "1";
+  clearAllCredentials();
+  setCredential("codex_custom", {
+    envVar: "CODEX_CUSTOM_API_KEY",
+    value: "test-key",
+    gateway: { baseUrl: "https://gateway.example/v1" },
+  });
+  try {
+    const config = await codexConfigFor(bypassConfig, "", "codex_custom");
+    const extraArgs = config.extraArgs as string[];
+    assert.deepEqual(extraArgs.slice(0, 2), ["--skip-git-repo-check", "-c"]);
+    assert.match(extraArgs[2], /^developer_instructions=".*justification.*"$/);
+    assert.equal(extraArgs.length, 3);
+  } finally {
+    clearAllCredentials();
+    if (previousTrust === undefined) delete process.env[TRUST_COMPLETION_CALLERS_VAR];
+    else process.env[TRUST_COMPLETION_CALLERS_VAR] = previousTrust;
+  }
+});
+
+test("a codex run that can ask for approval gets no such guidance", async () => {
+  const config = await codexConfigFor({ engine: "cli", command: "codex" });
+  assert.deepEqual(config.extraArgs, ["--skip-git-repo-check"]);
+});
+
 test("codex-jsonl mode surfaces a timed-out adapter result as error", async () => {
   const timedOutExecute: AdapterExecute = async () => ({
     exitCode: 0, signal: null, timedOut: true, sessionId: "s", summary: "",
@@ -1398,4 +1493,120 @@ test("stamps a codex result with the last call read from the session rollout", a
     if (previous.instance !== undefined) process.env.PAPERCLIP_INSTANCE_ID = previous.instance;
     await rm(paperclipHome, { recursive: true, force: true });
   }
+});
+
+/** Runs `execute` on a runner that was killed while the run was in flight. */
+async function runKilled(execute: AdapterExecute, engine?: string): Promise<{ errors: Error[]; code: number | null; warnings: string[] }> {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const runner = new PaperclipRunner(
+    async (ctx) => { await gate; return execute(ctx); },
+    { engine: "cli", command: "codex" },
+    { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: [], engine },
+  );
+  const errors: Error[] = [];
+  const warnings: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.join(" ")); };
+  try {
+    const closed = new Promise<number | null>((resolve) => {
+      runner.on("error", (e: Error) => { errors.push(e); });
+      runner.on("close", (code: number | null) => resolve(code));
+    });
+    await runner.start("hi", {});
+    runner.kill();
+    release();
+    return { errors, code: await closed, warnings };
+  } finally {
+    console.warn = realWarn;
+  }
+}
+
+test("a killed codex run that exits nonzero closes without an error", async () => {
+  // Codex answers the SIGTERM a client disconnect sends by interrupting its turn
+  // and exiting 1 with no error event and an empty stderr, so the adapter can
+  // only report the exit code. That is the cancellation itself, not a failure.
+  const { errors, code, warnings } = await runKilled(async () => ({
+    exitCode: 1, signal: null, timedOut: false, sessionId: "s", summary: "",
+    errorMessage: "Codex exited with code 1", errorCode: "codex_harness_crash",
+    errorFamily: "transient_upstream",
+  }), "codex");
+
+  assert.equal(errors.length, 0, "a cancelled run is not reported as an error");
+  assert.equal(code, 1, "the close code still shows the run did not finish");
+  assert.equal(warnings.filter((w) => /codex run cancelled/.test(w)).length, 1, "the cancellation is noted once");
+});
+
+test("a killed run whose adapter throws closes without an error", async () => {
+  const { errors, code, warnings } = await runKilled(async () => { throw new Error("spawn aborted"); });
+
+  assert.equal(errors.length, 0);
+  assert.equal(code, 1);
+  assert.ok(warnings.some((w) => /CLI run cancelled/.test(w)), "an unnamed engine is still noted");
+});
+
+test("a killed run that still finished closes as a success", async () => {
+  const { errors, code, warnings } = await runKilled(async () => ({
+    exitCode: 0, signal: null, timedOut: false, sessionId: "s", summary: "done",
+  }));
+
+  assert.equal(errors.length, 0);
+  assert.equal(code, 0);
+  assert.equal(warnings.filter((w) => /run cancelled/.test(w)).length, 0, "a completed run was not cancelled");
+});
+
+/** Runs `execute` on a runner that is killed only after the adapter has settled. */
+async function runKilledLate(execute: AdapterExecute): Promise<{ errors: Error[]; code: number | null; warnings: string[] }> {
+  const runner = new PaperclipRunner(
+    execute,
+    { engine: "cli", command: "codex" },
+    { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: [], engine: "codex" },
+  );
+  // Cleanup is the first await after the adapter settles, so a client disconnect
+  // landing here is the latest kill() that can still race the terminal events.
+  const internals = runner as unknown as { cleanupRunDirectories: (home?: string) => Promise<void> };
+  const cleanup = internals.cleanupRunDirectories.bind(runner);
+  internals.cleanupRunDirectories = async (home) => { runner.kill(); await cleanup(home); };
+  const errors: Error[] = [];
+  const warnings: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args.join(" ")); };
+  try {
+    const closed = new Promise<number | null>((resolve) => {
+      runner.on("error", (e: Error) => { errors.push(e); });
+      runner.on("close", (code: number | null) => resolve(code));
+    });
+    await runner.start("hi", {});
+    return { errors, code: await closed, warnings };
+  } finally {
+    console.warn = realWarn;
+  }
+}
+
+test("a kill() after a codex run already failed still reports the failure", async () => {
+  const { errors, code, warnings } = await runKilledLate(async () => ({
+    exitCode: 1, signal: null, timedOut: false, sessionId: "s", summary: "",
+    errorMessage: "usage limit reached", errorCode: "codex_harness_crash",
+    errorFamily: "transient_upstream",
+  }));
+
+  assert.equal(errors.length, 1, "a failure that preceded the kill is not masked");
+  assert.match(errors[0].message, /usage limit reached/);
+  assert.equal(code, 1);
+  assert.equal(warnings.filter((w) => /run cancelled/.test(w)).length, 0);
+});
+
+test("a kill() after the adapter already threw still reports the error", async () => {
+  const { errors, code, warnings } = await runKilledLate(async () => { throw new Error("spawn failed"); });
+
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].message, "spawn failed");
+  assert.equal(code, 1);
+  assert.equal(warnings.filter((w) => /run cancelled/.test(w)).length, 0);
+});
+
+test("a cancelled run keeps the masked failure reason in its warning", async () => {
+  const { warnings } = await runKilled(async () => { throw new Error("spawn aborted"); }, "codex");
+
+  assert.ok(warnings.some((w) => /codex run cancelled before it finished: spawn aborted/.test(w)));
 });

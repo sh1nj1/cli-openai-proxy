@@ -55,11 +55,13 @@ test("stopServer ends an in-flight streaming run whose CLI ignores SIGTERM", { s
     assert.equal(activeRunCount(), 1);
 
     const started = Date.now();
-    await stopServer({ runGraceMs: 100, runKillWaitMs: 5_000, drainMs: 100 });
+    await stopServer({ runGraceMs: 100, runKillWaitMs: 5_000, drainMs: 2_000 });
     assert.ok(Date.now() - started < 5_000, "shutdown is bounded instead of waiting on the run");
     assert.equal(isAlive(childPid), false, "the SIGTERM-ignoring child was SIGKILLed");
     assert.equal(activeRunCount(), 0);
-    await response;
+    // The runner closes a killed run without an "error" event, but this client is
+    // still connected: a cut-off answer must not look like a complete one.
+    assert.match(await response, /"type":"server_error"/);
   } finally {
     runnerFactory.create = orig;
     if (childPid && isAlive(childPid)) process.kill(childPid, "SIGKILL");

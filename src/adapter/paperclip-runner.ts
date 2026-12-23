@@ -17,9 +17,11 @@ import { isSystemInit } from "../types/claude-cli.js";
 import type { AgentRunner, RunnerOptions } from "./agent-runner.js";
 import { StreamJsonParser, type StreamJsonSink } from "./stream-json-parser.js";
 import { CodexJsonlParser } from "./codex-jsonl-parser.js";
+import { classifyCodexRateLimit } from "./codex-rate-limit.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
 import { trackRun } from "./run-registry.js";
+import { codexApprovalGuidanceArgs, codexConfigPaths } from "./codex-approval-guidance.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
 import {
   codexFailureMessage,
@@ -32,6 +34,8 @@ const CODEX_NOISE_NOTICES: Record<CodexStderrNoise, string> = {
   teardown: "Ignoring Codex session teardown notices (not a run failure)",
   code_mode_transport:
     "Codex code-mode host transport dropped a tool call; the model received the failure (not a run failure)",
+  approval_arguments:
+    "Codex refused a tool call over its approval arguments; the model received the correction (not a run failure)",
 };
 import { blankedProxySecrets, getBgWaitCeilingMs, getTerminalResultGraceMs } from "../config.js";
 import { claudeLimitObserver, sharedClaudeToken } from "../usage/claude-limits.js";
@@ -216,6 +220,13 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     // Desktop uses the local Claude transcript store. Server runs stay stateless.
     const extraArgs = this.cliFlags.filter(flag => !local || flag !== "--no-session-persistence");
 
+    if (this.outputMode === "codex-jsonl" && this.baseConfig.dangerouslyBypassApprovalsAndSandbox === true) {
+      const homes = codexCustomHome
+        ? [codexCustomHome]
+        : [localCodexHome, sharedCodexHome, managedCodexHome(sharedPaperclipHome)];
+      extraArgs.push(...await codexApprovalGuidanceArgs(codexConfigPaths(homes, cwd)));
+    }
+
     // Prompt input path is per-adapter:
     //  - task-context (claude-local): promptTemplate renders to "" (an unknown
     //    placeholder), and the raw prompt goes through the non-templated
@@ -330,6 +341,9 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     });
     void execution
       .then(async (result) => {
+        // Read before any await: a kill() landing during cleanup comes after the
+        // CLI already exited on its own, so its failure is genuine and must surface.
+        const cancelled = this.isKilled;
         // Emit any buffered newline-less trailing line (e.g. a final codex
         // agent_message with no trailing newline) before deciding the terminal state.
         parser.flush();
@@ -361,17 +375,26 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
           this.emitCodexTerminal(result, contextUsage);
         }
 	await this.cleanupRunDirectories(codexCustomHome);
+        if (failed && cancelled) {
+          this.closeCancelled(this.failureCloseCode(result), this.failureMessage(result));
+          return;
+        }
         if (failed) {
-          this.emit("error", adapterRunError(this.failureMessage(result), result, this.engine));
+          this.emit("error", this.runError(result));
           this.emit("close", this.failureCloseCode(result));
           return;
         }
         this.emit("close", result.exitCode ?? (result.timedOut ? 124 : 0));
       })
       .catch(async (err: unknown) => {
+        const cancelled = this.isKilled;
         parser.flush();
         this.logStderr(this.stderrFilter.flush());
 	await this.cleanupRunDirectories(codexCustomHome);
+	if (cancelled) {
+	  this.closeCancelled(1, err instanceof Error ? err.message : String(err));
+	  return;
+	}
 	const error = err instanceof Error ? err : new Error(String(err));
 	// The local Codex adapter throws an untyped error before spawning the CLI
 	// when the managed home has neither a usable login nor an API key.
@@ -383,6 +406,17 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
 	  : error);
         this.emit("close", 1);
       });
+  }
+
+  /**
+   * End a run that kill() stopped. A signalled CLI winds down as a failure —
+   * codex interrupts its turn and exits 1 with no error event and nothing on
+   * stderr — which is the outcome kill() asked for, not a fault to report.
+   */
+  private closeCancelled(code: number, reason: string): void {
+    // The reason stays in the log so a real fault that raced the kill is still traceable.
+    console.warn(`[PaperclipRunner] ${this.engine ?? "CLI"} run cancelled before it finished: ${reason}`);
+    this.emit("close", code);
   }
 
   private logStderr({ text, dropped }: FilteredStderr): void {
@@ -464,6 +498,12 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         : result.signal != null
           ? `Paperclip adapter run terminated by signal ${result.signal}`
           : `Paperclip adapter run failed (exit code ${result.exitCode})`);
+  }
+
+  private runError(result: AdapterExecutionResult): Error {
+    const message = this.failureMessage(result);
+    const classified = this.outputMode === "codex-jsonl" ? classifyCodexRateLimit(message, result) : result;
+    return adapterRunError(message, classified, this.engine);
   }
 
   /**

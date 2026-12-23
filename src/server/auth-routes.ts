@@ -293,5 +293,12 @@ export function handleCancelAuthSession(req: Request, res: Response): void {
 export function handleForgetCredential(req: Request, res: Response): void {
   const engine = engineOf(req, res);
   if (!engine) return;
-  res.json({ engine, cleared: clearCredential(engine) });
+  try {
+    res.json({ engine, cleared: clearCredential(engine) });
+  } catch (err) {
+    // Details (paths) go to the operator's log, not to the API caller.
+    console.warn(`[Auth] Could not remove saved credential: ${(err as Error).message}`);
+    fail(res, 500, "The credential was forgotten but its saved copy could not be removed; retry the request.",
+      "credential_not_removed", "server_error");
+  }
 }

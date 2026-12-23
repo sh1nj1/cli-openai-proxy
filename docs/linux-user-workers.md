@@ -238,6 +238,39 @@ Workers use `NoNewPrivileges`, a private `/tmp`, a read-only system outside
 their HOME, `UMask=0077`, resource limits, and `KillMode=control-group`.
 Unix-socket mode `0600` limits connections to the gateway service account.
 
+### Memory limits
+
+Agents run package installs, builds, and test suites inside their worker, so
+those processes count against the worker's memory.
+
+- `system-cli_openai_proxy_workers.slice` caps all workers together at 80% of
+  the host's RAM (`MemoryMax=80%`). The remainder stays available to the gateway
+  and the operating system.
+- Each worker additionally has `MemoryMax=4G`, which only matters on hosts large
+  enough for the shared cap to exceed it.
+- `OOMPolicy=continue` keeps a worker running when the kernel kills one of its
+  processes. The kernel usually picks the largest process, so the agent sees a
+  failed command (exit 137) and its stream, like the user's other streams, goes on.
+
+These limits contain an out-of-memory kill; they do not add capacity. If kills
+recur, add RAM or swap, or reduce how much work runs at once. To find them:
+
+```bash
+journalctl -k --grep 'Killed process'
+```
+
+Override the shared cap with a drop-in, which survives reinstalls:
+
+```bash
+sudo systemctl edit system-cli_openai_proxy_workers.slice
+# [Slice]
+# MemoryMax=70%
+```
+
+If the worker process itself is lost mid-response, the gateway ends an event
+stream with an in-band `worker_unavailable` error and no `[DONE]`. The socket
+starts a new worker on the user's next request.
+
 The worker also owns the user's `/v1/auth/*` sessions and `/v1/usage` data.
 Thus CLI login state and usage are per user. Named agent workspaces live below
 `~/workspaces/<workspace-id>` and share that user login; skills, config, and

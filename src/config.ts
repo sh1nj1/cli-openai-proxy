@@ -1,6 +1,7 @@
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
+import { homedir } from "os";
 
 // 0 = no timeout: let `claude -p` run until it exits on its own. Combined with
 // the unbounded background-wait ceiling below, the CLI stays alive until its
@@ -140,10 +141,36 @@ export const TRUST_COMPLETION_CALLERS_VAR = "AUTH_TRUST_COMPLETION_CALLERS";
  * caller a reusable OAuth credential on the strength of an env var nobody set.
  */
 export function trustsCompletionCallers(): boolean {
-  const raw = process.env[TRUST_COMPLETION_CALLERS_VAR];
+  return isAffirmative(process.env[TRUST_COMPLETION_CALLERS_VAR]);
+}
+
+function isAffirmative(raw: string | undefined): boolean {
   if (raw === undefined) return false;
   const value = raw.trim().toLowerCase();
   return value === "1" || value === "true" || value === "yes";
+}
+
+/** Operator's opt-in to keeping provisioned credentials across restarts. */
+export const PERSIST_CREDENTIALS_VAR = "AUTH_PERSIST_CREDENTIALS";
+export const CREDENTIALS_FILE_VAR = "AUTH_CREDENTIALS_FILE";
+
+/**
+ * Whether provisioned credentials are also saved to disk.
+ *
+ * Off unless asked for: a credential held only in memory cannot leak from disk,
+ * and writing one down is a change of custody an operator should choose rather
+ * than inherit by upgrading. The price of leaving it off is that every restart
+ * of the process — a deploy, or an unattended OS upgrade restarting services —
+ * logs every provisioned engine out until someone repeats the login.
+ */
+export function persistsCredentials(): boolean {
+  return isAffirmative(process.env[PERSIST_CREDENTIALS_VAR]);
+}
+
+/** Where the saved copy lives: next to this proxy's other per-user state. */
+export function getCredentialsFile(): string {
+  return process.env[CREDENTIALS_FILE_VAR]?.trim()
+    || path.join(homedir(), ".cli-openai-proxy", "credentials.json");
 }
 
 // Ceiling passed to the CLI as CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS.

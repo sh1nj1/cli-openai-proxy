@@ -59,13 +59,26 @@ export function engineUnauthenticatedError(engine: string, message: string): Ada
   return new AdapterRunError(message, unauthenticatedShape(engine));
 }
 
+// The Codex adapter files a model that is at capacity under the same
+// `provider_quota` code as an exhausted usage limit, so a caller would wait
+// out a quota window (or block the agent) for an overload that clears within
+// minutes. Codex's stream retries end in this wording, e.g.
+// "Reconnecting... 5/5 (Selected model is at capacity. ...)".
+const MODEL_CAPACITY_RE = /\b(?:model is at capacity|at capacity for this model|server ?overloaded)\b/i;
+const USAGE_LIMIT_RE = /\busage limit\b|\bhit your\b.*\blimit\b/i;
+
+/** A model overload reported through the quota family, not a real usage limit. */
+function isModelCapacity(message: string, result: AdapterExecutionResult): boolean {
+  return MODEL_CAPACITY_RE.test(message) && !USAGE_LIMIT_RE.test(message) && !result.retryNotBefore;
+}
+
 /**
  * Map an adapter's classified failure to the OpenAI error contract. Prefer the
  * specific `errorCode`; fall back to the broader `errorFamily` (quota/transient)
  * so a run classified only at the family level still surfaces as a 429 rather
  * than a generic 500.
  */
-function mapToOpenAI(result: AdapterExecutionResult, engine?: string): OpenAIErrorShape {
+function mapToOpenAI(message: string, result: AdapterExecutionResult, engine?: string): OpenAIErrorShape {
   const code = result.errorCode ?? null;
   const family = result.errorFamily ?? null;
 
@@ -74,6 +87,9 @@ function mapToOpenAI(result: AdapterExecutionResult, engine?: string): OpenAIErr
     shape = unauthenticatedShape(engine);
   } else if (code === "model_not_found") {
     shape = { status: 404, type: "invalid_request_error", code: "model_not_found" };
+  } else if ((code === "provider_quota" || family === "provider_quota") && isModelCapacity(message, result)) {
+    // Transient upstream overload, like claude_transient_upstream below.
+    shape = { status: 429, type: "rate_limit_exceeded", code: "rate_limit_exceeded" };
   } else if (code === "provider_quota" || family === "provider_quota") {
     // Usage/quota cap reached — OpenAI's billing/quota exhaustion is 429 insufficient_quota.
     shape = { status: 429, type: "insufficient_quota", code: "insufficient_quota" };
@@ -100,7 +116,7 @@ export function adapterRunError(
   result: AdapterExecutionResult,
   engine?: string,
 ): AdapterRunError {
-  return new AdapterRunError(message, mapToOpenAI(result, engine));
+  return new AdapterRunError(message, mapToOpenAI(message, result, engine));
 }
 
 /**
