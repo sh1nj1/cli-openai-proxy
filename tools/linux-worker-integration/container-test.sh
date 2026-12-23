@@ -233,5 +233,40 @@ step "Provisioner state stays root-only"
 [[ "$(stat -c '%U %a' /etc/cli-openai-proxy/provisioner-identity.key)" == "root 600" ]] \
   || fail "identity key has wrong owner/mode"
 
+step "An OOM-killed tool process does not take down the worker or its other streams"
+worker_slice="$(systemctl show -p Slice --value "${worker_a}")"
+[[ "${worker_slice}" == system-cli_openai_proxy_workers.slice ]] \
+  || fail "worker A runs in ${worker_slice}, not the shared worker slice"
+slice_limit="$(systemctl show -p MemoryMax --value "${worker_slice}")"
+[[ "${slice_limit}" =~ ^[0-9]+$ ]] \
+  && ((slice_limit < $(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo))) \
+  || fail "workers can together exhaust the host: MemoryMax=${slice_limit}"
+worker_a_pid="$(systemctl show -p MainPID --value "${worker_a}")"
+# Shrink the limit so the kill stays inside this cgroup, never the test host.
+systemctl set-property --runtime "${worker_slice}" MemoryMax=600M MemorySwapMax=0
+stream_prompt() {
+  curl -sSN --max-time 90 -H "Authorization: Bearer ${KEY_A}" -H "Content-Type: application/json" \
+    -d "{\"model\":\"paperclip/claude_local\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"$1\"}]}" \
+    "${BASE_URL}/v1/chat/completions"
+}
+bystander_out="$(mktemp)"
+oom_out="$(mktemp)"
+stream_prompt OOM_BYSTANDER > "${bystander_out}" 2>&1 &
+bystander_job=$!
+timeout 30 bash -c "until [[ -e '${home_a}/fake-claude-bystander-ready' ]]; do sleep 0.2; done" \
+  || fail "bystander stream never started"
+stream_prompt OOM_TOOL > "${oom_out}" 2>&1 || true
+wait "${bystander_job}" || true
+systemctl is-active --quiet "${worker_a}" \
+  || fail "worker stopped after a tool OOM: $(systemctl show -p Result --value "${worker_a}")"
+[[ "$(systemctl show -p MainPID --value "${worker_a}")" == "${worker_a_pid}" ]] \
+  || fail "worker was replaced after a tool OOM"
+[[ "$(cat "${home_a}/fake-claude-oom-exit.txt" 2>/dev/null)" == 137 ]] \
+  || fail "tool process was not OOM-killed"
+grep -q "FAKE_CLI_SURVIVED_TOOL_OOM exit=137" "${oom_out}" \
+  || fail "stream that ran the killed tool was cut: $(cat "${oom_out}")"
+grep -q "FAKE_CLI_BYSTANDER_OK" "${bystander_out}" \
+  || fail "unrelated stream was cut by a tool OOM: $(cat "${bystander_out}")"
+
 echo
 echo "PASS: all per-user worker isolation checks succeeded"
