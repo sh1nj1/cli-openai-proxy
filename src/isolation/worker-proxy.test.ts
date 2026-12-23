@@ -1610,3 +1610,89 @@ test("gateway passes the worker's runtime engine headers through unchanged", asy
     await rm(socketPath, { force: true });
   }
 });
+
+async function streamFromLostWorker(options: {
+  contentType: string;
+  written: string;
+}): Promise<{ body: string; error?: Error; logged: string }> {
+  const socketPath = `/tmp/cap-worker-${randomUUID().slice(0, 8)}.sock`;
+  const worker = http.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": options.contentType });
+    // A killed worker drops its socket without ending the response.
+    response.write(options.written, () => setTimeout(() => response.destroy(), 20));
+  });
+  await new Promise<void>((resolve) => worker.listen(socketPath, resolve));
+  process.env.USER_API_KEYS = JSON.stringify([
+    { key: "user-key-12345678", tenantId: "tenant-a", userId: "user-a" },
+  ]);
+  const gateway = createApp({
+    userWorkerProxy: new UserWorkerProxy({
+      async ensureWorker() {
+        return {
+          accountName: "cap_0123456789abcdef0123",
+          endpoint: { kind: "unix", address: socketPath },
+        };
+      },
+    }),
+  }).listen(0);
+  await new Promise<void>((resolve) => gateway.once("listening", resolve));
+
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.join(" ")); };
+  let body = "";
+  let error: Error | undefined;
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${(gateway.address() as AddressInfo).port}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: { authorization: "Bearer user-key-12345678", "content-type": "application/json" },
+        body: JSON.stringify({ model: "paperclip/claude_local", stream: true, messages: [] }),
+      },
+    );
+    const decoder = new TextDecoder();
+    for await (const chunk of response.body!) body += decoder.decode(chunk, { stream: true });
+  } catch (caught) {
+    error = caught as Error;
+  } finally {
+    console.error = originalError;
+    gateway.closeAllConnections();
+    await new Promise<void>((resolve) => gateway.close(() => resolve()));
+    await new Promise<void>((resolve) => worker.close(() => resolve()));
+    await rm(socketPath, { force: true });
+  }
+  return { body, error, logged: logged.join("\n") };
+}
+
+test("gateway reports a worker lost mid-stream as an in-band SSE error", async () => {
+  const event = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+  const { body, error, logged } = await streamFromLostWorker({
+    contentType: "text/event-stream",
+    written: event,
+  });
+
+  assert.equal(error, undefined);
+  assert.ok(body.startsWith(event));
+  assert.deepEqual(JSON.parse(body.slice(event.length).replace(/^data: /, "")), {
+    error: {
+      message: "User worker connection lost before the response completed",
+      type: "server_error",
+      code: "worker_unavailable",
+    },
+  });
+  // Without [DONE] a client cannot take the truncated answer for a full one.
+  assert.doesNotMatch(body, /\[DONE\]/);
+  assert.match(logged, /connection lost mid-response/);
+});
+
+test("gateway still resets a lost response it cannot append an event to", async () => {
+  for (const options of [
+    { contentType: "text/event-stream", written: 'data: {"choices":[{"del' },
+    { contentType: "application/json", written: '{"object":\n\n' },
+  ]) {
+    const { body, error } = await streamFromLostWorker(options);
+    assert.ok(error, `response ended cleanly: ${options.written}`);
+    assert.doesNotMatch(body, /worker_unavailable/);
+  }
+});

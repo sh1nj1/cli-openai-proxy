@@ -29,6 +29,23 @@ test("Multi-mode units put the trusted Node runtime's bin directory on PATH", as
   assert.match(multi, /s\|@CLI_DIR@\|\$\{CLI_ROOT\}\/bin\|g/);
 });
 
+test("A tool OOM is contained below the worker and below the host", async () => {
+  const [multi, worker, slice] = await Promise.all([
+    readScript("install-linux-user-workers.sh"),
+    readUnit("cli-openai-proxy-worker@.service"),
+    readUnit("system-cli_openai_proxy_workers.slice"),
+  ]);
+
+  // systemd's default (stop) ends every stream in the worker when any one
+  // process an agent started is OOM-killed.
+  assert.match(worker, /^OOMPolicy=continue$/m);
+  assert.match(worker, /^Slice=system-cli_openai_proxy_workers\.slice$/m);
+  // Relative, so it still binds on hosts smaller than a worker's own MemoryMax.
+  const limit = /^MemoryMax=(\d+)%$/m.exec(slice);
+  assert.ok(limit && Number(limit[1]) < 100);
+  assert.match(multi, /units=\([^)]*system-cli_openai_proxy_workers\.slice[^)]*\)/);
+});
+
 test("Multi-user install stages engine CLIs unprivileged and freezes them under /opt", async () => {
   const [multi, firstBoot] = await Promise.all([
     readScript("install-linux-user-workers.sh"),

@@ -13,7 +13,7 @@ done
 
 # The adapter pipes the prompt through stdin; drain it so the writer never
 # sees EPIPE.
-cat > /dev/null || true
+prompt="$(cat || true)"
 
 run_user="$(id -un)"
 run_uid="$(id -u)"
@@ -25,6 +25,28 @@ printf 'user=%s uid=%s home=%s\n' "${run_user}" "${run_uid}" "${HOME}" \
 text="FAKE_CLI_OK user=${run_user} uid=${run_uid} home=${HOME}"
 session="11111111-2222-4333-8444-555555555555"
 
+# OOM containment: one run starts a tool process that outgrows the memory limit
+# while the other stays mid-stream in the same worker until after the kill.
+oom_marker="${HOME}/fake-claude-oom-exit.txt"
+if [[ "${prompt}" == *OOM_TOOL* ]]; then
+  status=0
+  node -e 'const held = []; for (;;) held.push(Buffer.alloc(16 * 1024 * 1024, 1));' \
+    > /dev/null 2>&1 || status=$?
+  echo "${status}" > "${oom_marker}"
+  # A unit-wide stop follows the kill asynchronously; give it time to land.
+  sleep 3
+  text="FAKE_CLI_SURVIVED_TOOL_OOM exit=${status}"
+elif [[ "${prompt}" == *OOM_BYSTANDER* ]]; then
+  touch "${HOME}/fake-claude-bystander-ready"
+  for ((i = 0; i < 60; i++)); do
+    [[ ! -s "${oom_marker}" ]] || break
+    sleep 1
+  done
+  sleep 3
+  text="FAKE_CLI_BYSTANDER_OK"
+fi
+
 printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"${session}\",\"model\":\"fake-claude\",\"tools\":[]}"
+printf '%s\n' "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"${text}\"}},\"session_id\":\"${session}\"}"
 printf '%s\n' "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_fake_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"fake-claude\",\"content\":[{\"type\":\"text\",\"text\":\"${text}\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}},\"session_id\":\"${session}\"}"
 printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":5,\"duration_api_ms\":5,\"num_turns\":1,\"result\":\"${text}\",\"session_id\":\"${session}\",\"total_cost_usd\":0,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"

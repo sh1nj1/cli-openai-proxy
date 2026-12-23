@@ -549,6 +549,7 @@ stop_single_user_service() {
 install_units() {
   local unit temp node_dir
   local -a units=(
+    system-cli_openai_proxy_workers.slice
     cli-openai-proxy-provisioner.service
     cli-openai-proxy-provisioner.socket
     cli-openai-proxy-worker@.service

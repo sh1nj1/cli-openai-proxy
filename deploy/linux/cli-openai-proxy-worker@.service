@@ -42,6 +42,11 @@ SystemCallArchitectures=native
 LockPersonality=yes
 UMask=0077
 KillMode=control-group
+Slice=system-cli_openai_proxy_workers.slice
+# Agents run builds and test suites inside this unit. The default (stop) would
+# end every stream of this user when the kernel kills one of those processes;
+# the CLI can instead report it as a failed command and carry on.
+OOMPolicy=continue
 TimeoutStopSec=30
 MemoryMax=4G
 CPUQuota=200%
