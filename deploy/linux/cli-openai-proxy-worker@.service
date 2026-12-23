@@ -20,6 +20,10 @@ Environment=PATH=@NODE_DIR@:/usr/local/bin:@CLI_DIR@:/usr/bin:/bin
 # The gateway guarantees that only this OS user's authenticated requests reach
 # this socket, so a credential provisioned here is exposed only to the same user.
 Environment=AUTH_TRUST_COMPLETION_CALLERS=true
+# Without this a provisioned Claude login lives in memory only, so any restart
+# (deploy, unattended upgrade) logs this user out until they log in again.
+# Uncomment to keep it in an owner-only file under this user's home.
+#Environment=AUTH_PERSIST_CREDENTIALS=1
 # Per-user agent provisioning: signed v2 requests sync below
 # ~/workspaces/<workspace-id>; legacy requests retain the HOME-root paths.
 # Uncomment to enable. The gateway validates ordering but never installs a

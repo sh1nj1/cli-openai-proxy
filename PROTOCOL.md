@@ -245,7 +245,8 @@ lanes is also driven by this resolved result.
    exception is the remote [auth provisioning flow](docs/cli-auth-provisioning.md),
    whose persistence model differs per engine: a Claude credential captured
    through `/v1/auth` (a `setup-token` OAuth token or an Anthropic API key) is
-   held in proxy memory (`token-store.ts`) and — only when the operator sets
+   held in proxy memory (`token-store.ts`; also saved owner-only on disk when
+   `AUTH_PERSIST_CREDENTIALS=1`) and — only when the operator sets
    `AUTH_TRUST_COMPLETION_CALLERS=1` — injected into the completion subprocess
    environment; a `codex_custom` gateway key is held the same way (with the
    gateway URL it authenticates against, which the proxy renders into a

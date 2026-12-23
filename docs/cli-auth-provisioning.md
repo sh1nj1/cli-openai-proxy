@@ -65,6 +65,8 @@ restart still wins, which is how you rotate keys without a new process.
 | --- | --- |
 | `AUTH_ADMIN_KEYS` | Comma-separated admin keys. Unset = feature off. |
 | `AUTH_TRUST_COMPLETION_CALLERS` | Declares completion callers trusted with provisioned credentials. Required for `claude` — see below. |
+| `AUTH_PERSIST_CREDENTIALS` | Saves provisioned credentials so they survive a restart. Off by default — see [below](#keeping-credentials-across-restarts). |
+| `AUTH_CREDENTIALS_FILE` | Where the saved copy lives (default `~/.cli-openai-proxy/credentials.json`). |
 | `AUTH_SESSION_TTL_MS` | Session lifetime before reaping (default `600000`). |
 
 ## An injected credential is visible to completion callers
@@ -193,8 +195,41 @@ Two consequences worth knowing:
   the caller to export `CLAUDE_CODE_OAUTH_TOKEN`. The proxy holds that token **in
   memory only** and injects it into runs **of that engine alone** — a credential
   is one vendor's secret, so the codex CLI is never launched holding a Claude
-  token, and vice versa. Nothing is written to disk, and a proxy restart drops it
-  — re-running the flow is the recovery path.
+  token, and vice versa. By default nothing is written to disk, and a proxy
+  restart drops it — re-running the flow is the recovery path, unless
+  [`AUTH_PERSIST_CREDENTIALS`](#keeping-credentials-across-restarts) is set.
+
+## Keeping credentials across restarts
+
+A credential the proxy holds for `claude` or `codex_custom` lives in memory, so
+anything that restarts the process logs those engines out: a deploy, a crash, or
+an unattended OS upgrade restarting services overnight. The next run of each
+engine answers `401 engine_unauthenticated` and stays that way until someone
+repeats the login.
+
+```bash
+AUTH_PERSIST_CREDENTIALS=1
+```
+
+With this set, every provisioned credential is also saved to
+`~/.cli-openai-proxy/credentials.json` (override with `AUTH_CREDENTIALS_FILE`)
+and restored on the next start. `DELETE /v1/auth/{engine}/credential` removes it
+from the file as well, and the file itself is deleted once nothing is held.
+
+It is opt-in because it changes where the secret rests:
+
+- The file is written owner-only (`0600`, directory `0700`). On read, a file
+  that other users can access, that another user owns, or that is a symlink is
+  ignored with a warning, and the engine simply reports `unauthenticated`.
+- It is plaintext, like the `auth.json` codex keeps in `~/.codex`. Backups and
+  disk images of that home now contain the credential.
+- A completion caller's shell runs as the same OS user and can read the file.
+  That exposes nothing new: `AUTH_TRUST_COMPLETION_CALLERS` already hands those
+  callers the same credential through the child's environment, and a restored
+  credential is withheld from runs on that same declaration.
+
+A save that fails (read-only or full disk) is logged and does not fail the
+login; the credential then lasts only as long as the process.
 
 ## Endpoints
 
@@ -311,7 +346,11 @@ credential was installed after it. That submission answers `session_cancelled`.
 
 Forget a credential this API provisioned: `{ "engine": "claude", "cleared": true }`.
 Only affects credentials the proxy holds — a CLI that persists its own is left
-alone, since logging that out is the CLI's own concern.
+alone, since logging that out is the CLI's own concern. With
+`AUTH_PERSIST_CREDENTIALS` the saved copy is removed too; if that write fails
+the response is `500` with code `credential_not_removed` (the credential is no
+longer used by this process, but would come back after a restart), and
+repeating the request retries the removal.
 
 ## The completion-side signal
 

@@ -15,7 +15,13 @@ import {
   getProvisionerEndpoint,
   getWorkerConnectTimeoutMs,
   userWorkerModeEnabled,
+  persistsCredentials,
+  getCredentialsFile,
+  PERSIST_CREDENTIALS_VAR,
+  CREDENTIALS_FILE_VAR,
 } from "./config.js";
+import { homedir } from "os";
+import path from "path";
 
 const ENV_KEY = "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS";
 
@@ -240,5 +246,33 @@ describe("getTerminalResultGraceMs", () => {
   it("stays within setTimeout's range", () => {
     process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = String(2 ** 31);
     assert.equal(getTerminalResultGraceMs(), 2 ** 31 - 1);
+  });
+});
+
+describe("credential persistence settings", () => {
+  afterEach(() => {
+    delete process.env[PERSIST_CREDENTIALS_VAR];
+    delete process.env[CREDENTIALS_FILE_VAR];
+  });
+
+  // Writing a secret to disk is a custody change, so it is never the default.
+  it("is off unless affirmatively enabled", () => {
+    assert.equal(persistsCredentials(), false);
+    for (const raw of ["0", "false", "", "off"]) {
+      process.env[PERSIST_CREDENTIALS_VAR] = raw;
+      assert.equal(persistsCredentials(), false, raw);
+    }
+    for (const raw of ["1", "true", " YES "]) {
+      process.env[PERSIST_CREDENTIALS_VAR] = raw;
+      assert.equal(persistsCredentials(), true, raw);
+    }
+  });
+
+  it("saves beside the proxy's other per-user state unless a path is given", () => {
+    assert.equal(getCredentialsFile(), path.join(homedir(), ".cli-openai-proxy", "credentials.json"));
+    process.env[CREDENTIALS_FILE_VAR] = "  ";
+    assert.equal(getCredentialsFile(), path.join(homedir(), ".cli-openai-proxy", "credentials.json"));
+    process.env[CREDENTIALS_FILE_VAR] = " /srv/creds.json ";
+    assert.equal(getCredentialsFile(), "/srv/creds.json");
   });
 });
