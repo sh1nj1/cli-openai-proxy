@@ -179,6 +179,37 @@ test("usage-limit failure streams the verbatim error in-band (streaming)", async
   }
 });
 
+for (const stream of [true, false]) {
+  test(`a Codex 429 is a retryable rate_limit_exceeded, asked once (stream=${stream})`, async () => {
+    // The adapter resolves Codex's plain 429 without any classification.
+    const message = "exceeded retry limit, last status: 429 Too Many Requests, request id: test-request";
+    let runs = 0;
+    const rateLimited: AdapterExecute = async () => {
+      runs += 1;
+      return { exitCode: 1, signal: null, timedOut: false, errorMessage: message, errorCode: null, errorFamily: null };
+    };
+    const orig = runnerFactory.create;
+    runnerFactory.create = () => new PaperclipRunner(rateLimited, { engine: "cli" },
+      { promptInjection: "prompt-template", outputMode: "codex-jsonl", cliFlags: [], engine: "codex" });
+
+    try {
+      const req = { body: { model: "paperclip/codex_local", stream,
+        messages: [{ role: "user", content: "hi" }] } } as unknown as Request;
+      const res = fakeRes();
+      let statusCode = 200;
+      res.status = (code: number) => { statusCode = code; return res; };
+      await handleChatCompletions(req, res);
+
+      assert.equal(statusCode, stream ? 200 : 429);
+      assert.match(res.body, /"type":"rate_limit_exceeded","code":"rate_limit_exceeded"/);
+      assert.ok(res.body.includes(message), "verbatim CLI message");
+      assert.equal(runs, 1, "the proxy must not replay a turn whose tools may have run");
+    } finally {
+      runnerFactory.create = orig;
+    }
+  });
+}
+
 test("a rejected runner start ends an already-open SSE response", async () => {
   // A codex_custom home can fail before its adapter starts (read-only disk,
   // permissions, full volume). Headers are flushed before start(), so this must
