@@ -84,6 +84,12 @@ src/
    the subprocess (including its process group, even pre-spawn).
 6. `usage/tracker.ts` bills the run and serves the `/v1/usage` dashboards.
 
+**Shutdown.** `server/shutdown.ts` runs one bounded stop per process on
+`SIGTERM`/`SIGINT`. `stopServer()` stops accepting requests, SIGTERMs every live
+run from `adapter/run-registry.ts`, SIGKILLs any still alive after 5 s, and
+then destroys the remaining sockets. A 20 s deadline (below the units'
+`TimeoutStopSec=30`), or a second signal, SIGKILLs what is left and exits 1.
+
 With `USER_WORKER_MODE=enabled`, user-scoped routes first resolve a trusted
 `tenantId + userId`, ask the platform provisioner for a worker endpoint, and
 forward the HTTP stream. The same route stack then runs inside the user's

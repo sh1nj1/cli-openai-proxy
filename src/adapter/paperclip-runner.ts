@@ -20,6 +20,7 @@ import { CodexJsonlParser } from "./codex-jsonl-parser.js";
 import { classifyCodexRateLimit } from "./codex-rate-limit.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
+import { trackRun } from "./run-registry.js";
 import { codexApprovalGuidanceArgs, codexConfigPaths } from "./codex-approval-guidance.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
 import {
@@ -333,7 +334,12 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
     };
 
     // Resolve immediately so the route can begin streaming while execute runs.
-    void this.execute(ctx)
+    const execution = this.execute(ctx);
+    trackRun({
+      signal: (signal) => this.kill(signal),
+      settled: execution.then(() => undefined, () => undefined),
+    });
+    void execution
       .then(async (result) => {
         // Read before any await: a kill() landing during cleanup comes after the
         // CLI already exited on its own, so its failure is genuine and must surface.
@@ -638,7 +644,9 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
   }
 
   kill(signal: NodeJS.Signals = "SIGTERM"): void {
-    if (this.isKilled) return;
+    // A repeat SIGTERM is a no-op, but shutdown must still be able to escalate a
+    // child that ignored the first one.
+    if (this.isKilled && signal !== "SIGKILL") return;
     this.isKilled = true;
     this.killSignal = signal; // remembered so a late onSpawn can honor this kill
     this.signalProcess(signal);
