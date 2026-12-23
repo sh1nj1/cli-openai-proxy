@@ -19,6 +19,7 @@ src/
 │   ├── stream-json-parser.ts   # Claude `--output-format stream-json` line parser
 │   ├── codex-jsonl-parser.ts   # `codex exec --json` NDJSON parser
 │   ├── image-materializer.ts   # image_url parts -> temp files / inline links
+│   ├── codex-rate-limit.ts     # Codex 429s the adapter leaves unclassified
 │   └── adapter-error.ts        # CLI failures -> OpenAI-style error bodies
 ├── auth/                 # Remote CLI login provisioning (optional feature)
 │   ├── registry.ts             # auth engines (claude, codex) and their flows

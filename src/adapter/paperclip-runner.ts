@@ -17,6 +17,7 @@ import { isSystemInit } from "../types/claude-cli.js";
 import type { AgentRunner, RunnerOptions } from "./agent-runner.js";
 import { StreamJsonParser, type StreamJsonSink } from "./stream-json-parser.js";
 import { CodexJsonlParser } from "./codex-jsonl-parser.js";
+import { classifyCodexRateLimit } from "./codex-rate-limit.js";
 import { ClaudeToolEventExtractor, codexItemToToolEvent, type CodexItem } from "./tool-events.js";
 import { adapterRunError, engineUnauthenticatedError } from "./adapter-error.js";
 import { coerceCodexReasoningEffort, prepareCodexCustomHome } from "./codex-custom-home.js";
@@ -356,7 +357,7 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         }
 	await this.cleanupRunDirectories(codexCustomHome);
         if (failed) {
-          this.emit("error", adapterRunError(this.failureMessage(result), result, this.engine));
+          this.emit("error", this.runError(result));
           this.emit("close", this.failureCloseCode(result));
           return;
         }
@@ -458,6 +459,12 @@ export class PaperclipRunner extends EventEmitter implements AgentRunner {
         : result.signal != null
           ? `Paperclip adapter run terminated by signal ${result.signal}`
           : `Paperclip adapter run failed (exit code ${result.exitCode})`);
+  }
+
+  private runError(result: AdapterExecutionResult): Error {
+    const message = this.failureMessage(result);
+    const classified = this.outputMode === "codex-jsonl" ? classifyCodexRateLimit(message, result) : result;
+    return adapterRunError(message, classified, this.engine);
   }
 
   /**
