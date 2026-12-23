@@ -6,7 +6,7 @@
  * the first stderr line of a nonzero exit as the run's error — they replace the
  * real cause in the response a caller sees.
  */
-export type CodexStderrNoise = "teardown" | "code_mode_transport";
+export type CodexStderrNoise = "teardown" | "code_mode_transport" | "approval_arguments";
 
 const NOISE_RES: ReadonlyArray<readonly [CodexStderrNoise, RegExp]> = [
   // While a `codex exec` session shuts down, a late history write can find its
@@ -23,6 +23,13 @@ const NOISE_RES: ReadonlyArray<readonly [CodexStderrNoise, RegExp]> = [
   [
     "code_mode_transport",
     /^\d{4}-\d{2}-\d{2}T\S+\s+ERROR\s+codex_core::tools::router:\s+error=gRPC code-mode execution failed:\s+code:\s+'The service is currently unavailable',\s+message:\s+"code-mode host transport failed"/,
+  ],
+  // The model sent `justification` without `sandbox_permissions`. Codex refuses
+  // that one call and tells the model how to correct it; the turn continues.
+  // A refused escalation is worded differently and stays an error.
+  [
+    "approval_arguments",
+    /^\d{4}-\d{2}-\d{2}T\S+\s+ERROR\s+codex_core::tools::router:\s+error=`justification` requires an explicit `sandbox_permissions`;/,
   ],
 ];
 

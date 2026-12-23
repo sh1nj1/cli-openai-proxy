@@ -12,6 +12,11 @@ const CODE_MODE_RESET =
   "code: 'The service is currently unavailable', message: \"code-mode host transport failed\", " +
   "source: tonic::transport::Error(Transport, hyper::Error(Http2, Error { kind: Reset(StreamId(7), CANCEL, Remote) }))";
 
+// Logged when the model explains a command without asking for escalation.
+const APPROVAL_ARGUMENTS =
+  "2026-01-02T03:04:05.123456Z ERROR codex_core::tools::router: error=`justification` requires an explicit `sandbox_permissions`; " +
+  'use `sandbox_permissions: "require_escalated"` for unsandboxed execution, or omit `justification`.';
+
 describe("codexStderrNoise", () => {
   it("matches only the session teardown notice", () => {
     assert.equal(codexStderrNoise(NOISE), "teardown");
@@ -24,6 +29,19 @@ describe("codexStderrNoise", () => {
   it("matches a code-mode tool call cut off by its host's transport", () => {
     assert.equal(codexStderrNoise(CODE_MODE_RESET), "code_mode_transport");
     assert.equal(codexStderrNoise(`  ${CODE_MODE_RESET}\r`), "code_mode_transport");
+  });
+
+  it("matches a tool call refused for its approval arguments", () => {
+    assert.equal(codexStderrNoise(APPROVAL_ARGUMENTS), "approval_arguments");
+    assert.equal(codexStderrNoise(`  ${APPROVAL_ARGUMENTS}\r`), "approval_arguments");
+  });
+
+  it("keeps a refused escalation as an error", () => {
+    const denied =
+      "2026-01-02T03:04:05.123456Z ERROR codex_core::tools::router: error=approval policy is Never; " +
+      "reject command — you cannot ask for escalated permissions if the approval policy is Never";
+    assert.equal(codexStderrNoise(denied), null);
+    assert.equal(codexStderrNoise(APPROVAL_ARGUMENTS.replace("tools::router", "session")), null);
   });
 
   it("leaves other code-mode failures as errors", () => {
@@ -98,6 +116,10 @@ describe("codexFailureMessage", () => {
   it("looks past a code-mode transport failure the model already received", () => {
     const stderr = `${CODE_MODE_RESET}\n${NOISE}\n${REAL}\n`;
     assert.equal(codexFailureMessage(CODE_MODE_RESET, stderr), REAL);
+  });
+
+  it("looks past a refused tool call the model already received", () => {
+    assert.equal(codexFailureMessage(APPROVAL_ARGUMENTS, `${APPROVAL_ARGUMENTS}\n${REAL}\n`), REAL);
   });
 
   it("yields nothing when stderr explains nothing either", () => {
