@@ -267,6 +267,26 @@ sudo systemctl edit system-cli_openai_proxy_workers.slice
 # MemoryMax=70%
 ```
 
+### Task limits
+
+Linux counts every thread as a task, so browsers and parallel test runs use many
+more tasks than processes.
+
+- Each worker may hold 4096 tasks (`TasksMax=4096`).
+- All workers together may hold half of the host's limit (`TasksMax=50%` on
+  `system-cli_openai_proxy_workers.slice`).
+
+At either limit, new commands fail with `Resource temporarily unavailable`
+(`EAGAIN`, os error 11) until other tasks exit; running ones go on. To confirm
+that a limit was the cause:
+
+```bash
+journalctl -k --grep 'fork rejected by pids controller'
+```
+
+The kernel logs this at most once per worker start, so its absence for a later
+failure proves nothing. Override either value with a drop-in as above.
+
 If the worker process itself is lost mid-response, the gateway ends an event
 stream with an in-band `worker_unavailable` error and no `[DONE]`. The socket
 starts a new worker on the user's next request.

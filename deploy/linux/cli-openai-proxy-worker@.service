@@ -54,4 +54,7 @@ OOMPolicy=continue
 TimeoutStopSec=30
 MemoryMax=4G
 CPUQuota=200%
-TasksMax=512
+# Counts threads, not processes: one headless browser holds over 100, so a
+# parallel test run needs far more than its process count suggests. At the limit
+# every new command of this user fails with EAGAIN.
+TasksMax=4096

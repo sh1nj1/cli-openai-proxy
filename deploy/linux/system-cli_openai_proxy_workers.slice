@@ -7,3 +7,6 @@ Description=Shared resource limits for all cli-openai-proxy workers
 # kernel pick its victim among agent processes and leaves the rest of the host
 # (gateway, sshd, journald) memory to run in.
 MemoryMax=80%
+# Likewise relative to the host's own task limit, so that workers which are busy
+# at once cannot leave the gateway or sshd unable to start a thread.
+TasksMax=50%

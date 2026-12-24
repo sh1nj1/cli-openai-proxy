@@ -46,6 +46,21 @@ test("A tool OOM is contained below the worker and below the host", async () => 
   assert.match(multi, /units=\([^)]*system-cli_openai_proxy_workers\.slice[^)]*\)/);
 });
 
+test("Parallel agent tools fit in a worker without exhausting the host's tasks", async () => {
+  const [worker, slice] = await Promise.all([
+    readUnit("cli-openai-proxy-worker@.service"),
+    readUnit("system-cli_openai_proxy_workers.slice"),
+  ]);
+
+  // Threads count as tasks: two headless browsers under a parallel test run
+  // already exceed 512, and every later command then fails with EAGAIN.
+  const perWorker = /^TasksMax=(\d+)$/m.exec(worker);
+  assert.ok(perWorker && Number(perWorker[1]) >= 2048);
+  // Relative, so the workers together leave tasks for the gateway on any host.
+  const shared = /^TasksMax=(\d+)%$/m.exec(slice);
+  assert.ok(shared && Number(shared[1]) < 100);
+});
+
 test("Multi-user install stages engine CLIs unprivileged and freezes them under /opt", async () => {
   const [multi, firstBoot] = await Promise.all([
     readScript("install-linux-user-workers.sh"),
