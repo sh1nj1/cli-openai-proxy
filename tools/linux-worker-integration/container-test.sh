@@ -268,6 +268,20 @@ thaw_errors="$(journalctl --no-pager --after-cursor "${upgrade_cursor}" _PID=1 \
 [[ -z "${thaw_errors}" ]] || fail "upgrade logged a slice error: ${thaw_errors}"
 curl_expect 200 -H "Authorization: Bearer ${KEY_A}" "${BASE_URL}/v1/usage"
 
+step "A tool can run many parallel tasks while the workers stay below the host's limit"
+tasks_out="$(curl -sS --max-time 90 -H "Authorization: Bearer ${KEY_A}" -H "Content-Type: application/json" \
+  -d '{"model":"paperclip/claude_local","messages":[{"role":"user","content":"TASKS_TOOL"}]}' \
+  "${BASE_URL}/v1/chat/completions")"
+grep -q "FAKE_CLI_TASKS started=1000" <<< "${tasks_out}" \
+  || fail "tool could not start 1000 tasks: ${tasks_out}"
+# Read the kernel's value: the upgrade above must have applied it, not just
+# installed the file.
+slice_cgroup="$(systemctl show -p ControlGroup --value "${worker_slice}")"
+slice_tasks="$(cat "/sys/fs/cgroup${slice_cgroup}/pids.max")"
+[[ "${slice_tasks}" =~ ^[0-9]+$ ]] \
+  && ((slice_tasks < $(cat /proc/sys/kernel/threads-max))) \
+  || fail "workers can together exhaust the host's tasks: pids.max=${slice_tasks}"
+
 step "An OOM-killed tool process does not take down the worker or its other streams"
 worker_slice="$(systemctl show -p Slice --value "${worker_a}")"
 [[ "${worker_slice}" == system-cli_openai_proxy_workers.slice ]] \
