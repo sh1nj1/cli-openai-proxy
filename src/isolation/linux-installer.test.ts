@@ -832,6 +832,15 @@ test("container first-boot restarts a previously active gateway without a seed",
   assert.ok(invalidSeed >= 0 && invalidSeed < stopGateway && stopGateway < rejectSeed);
 });
 
+test("Upgrade starts the workers' slice before restarting workers into it", async () => {
+  const script = await readScript("install-linux-user-workers.sh");
+  const lastReload = script.indexOf("systemctl enable --now cli-openai-proxy-provisioner.socket");
+  const startSlice = script.indexOf("systemctl start system-cli_openai_proxy_workers.slice");
+  const restartWorkers = script.indexOf('systemctl restart "$worker_unit"');
+  assert.ok(lastReload >= 0 && lastReload < startSlice);
+  assert.ok(startSlice < restartWorkers);
+});
+
 test("Linux runtime socket directories remain traversable after reboot", async () => {
   const [script, tmpfiles] = await Promise.all([
     readScript("install-linux-user-workers.sh"),

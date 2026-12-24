@@ -233,6 +233,41 @@ step "Provisioner state stays root-only"
 [[ "$(stat -c '%U %a' /etc/cli-openai-proxy/provisioner-identity.key)" == "root 600" ]] \
   || fail "identity key has wrong owner/mode"
 
+step "Upgrade moves running workers into a slice they were not installed with"
+worker_slice="system-cli_openai_proxy_workers.slice"
+# Rebuild the pre-slice layout: workers active under the implicit template slice.
+systemctl stop "${worker_a}" "cli-openai-proxy-worker@${CAP_B}.service"
+systemctl stop "${worker_slice}"
+sed -i '/^Slice=/d' /etc/systemd/system/cli-openai-proxy-worker@.service
+rm -f "/etc/systemd/system/${worker_slice}"
+systemctl daemon-reload
+systemctl start "${worker_a}" "cli-openai-proxy-worker@${CAP_B}.service"
+[[ "$(systemctl show -p ControlGroup --value "${worker_a}")" != *"/${worker_slice}/"* ]] \
+  || fail "worker A did not start outside the shared slice"
+upgrade_cursor="$(journalctl --no-pager -n 0 --show-cursor | sed -n 's/^-- cursor: //p')"
+[[ -n "${upgrade_cursor}" ]] || fail "could not read the journal position"
+INSTALL_USE_PREBUILT=1 \
+INSTALL_CLIS="" \
+INSTALL_PRINT_KEYS=0 \
+INSTALL_READINESS_TIMEOUT=30 \
+  /opt/app/scripts/install-linux-user-workers.sh
+for worker in "${worker_a}" "cli-openai-proxy-worker@${CAP_B}.service"; do
+  systemctl is-active --quiet "${worker}" || fail "${worker} is not active after the upgrade"
+  [[ "$(systemctl show -p ControlGroup --value "${worker}")" == *"/${worker_slice}/"* ]] \
+    || fail "${worker} was not moved into ${worker_slice}"
+  # systemd logs the thaw error only where the cgroup freezer is visible, which
+  # it is not under Docker Desktop, so assert the ordering that causes it too.
+  slice_started="$(systemctl show -p ActiveEnterTimestampMonotonic --value "${worker_slice}")"
+  worker_stopped="$(systemctl show -p ActiveExitTimestampMonotonic --value "${worker}")"
+  ((slice_started > 0 && slice_started < worker_stopped)) \
+    || fail "${worker} was stopped before ${worker_slice} existed"
+done
+journalctl --sync
+thaw_errors="$(journalctl --no-pager --after-cursor "${upgrade_cursor}" _PID=1 \
+  | grep 'Failed to thaw' || true)"
+[[ -z "${thaw_errors}" ]] || fail "upgrade logged a slice error: ${thaw_errors}"
+curl_expect 200 -H "Authorization: Bearer ${KEY_A}" "${BASE_URL}/v1/usage"
+
 step "An OOM-killed tool process does not take down the worker or its other streams"
 worker_slice="$(systemctl show -p Slice --value "${worker_a}")"
 [[ "${worker_slice}" == system-cli_openai_proxy_workers.slice ]] \

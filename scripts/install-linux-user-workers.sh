@@ -667,6 +667,10 @@ start_and_verify_services() {
   systemctl daemon-reload
   systemctl enable --now cli-openai-proxy-provisioner.socket
 
+  # A running worker may be about to move into this slice for the first time.
+  # systemd thaws a unit's slice before stopping the unit, and after the reloads
+  # above a slice that was never started has no cgroup: "Failed to thaw slice".
+  systemctl start system-cli_openai_proxy_workers.slice
   systemctl list-units --type=service --state=active --no-legend --plain \
     'cli-openai-proxy-worker@*.service' |
     while read -r worker_unit _; do
