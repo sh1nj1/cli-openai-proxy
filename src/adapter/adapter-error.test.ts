@@ -25,6 +25,13 @@ describe("adapter-error: engine auth classification", () => {
     ).engine, "codex");
   });
 
+  test("only the Codex re-login prompt triggers token refresh authentication", () => {
+    const message = "Your access token could not be refreshed. Please log out and sign in again.";
+    assert.equal(adapterRunError(message, failed({}), "codex_custom").openai.status, 500);
+    const transient = "Your access token could not be refreshed. Please try again later.";
+    assert.equal(adapterRunError(transient, failed({ errorFamily: "transient_upstream" }), "codex").openai.status, 429);
+  });
+
   test("engine is omitted for failures that are not an auth problem", () => {
     const quota = adapterRunError("limit", failed({ errorCode: "provider_quota" }), "claude");
     assert.equal(openaiErrorFromError(quota).engine, undefined);
