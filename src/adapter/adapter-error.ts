@@ -60,9 +60,11 @@ export function engineUnauthenticatedError(engine: string, message: string): Ada
 }
 
 // Codex can ask for a fresh login without setting an adapter auth code: when the
-// refresh token is no longer usable, or when the backend rejects the access token.
+// refresh token is no longer usable, when managed config cannot recover the
+// session at startup, or when the backend rejects the access token.
 const CODEX_RELOGIN_RES = [
   /\byour access token could not be refreshed(?: because [^.]+)?\.\s+please (?:log out and )?sign in again\b/i,
+  /\byour authentication session could not be refreshed automatically\.\s+please log out and sign in again\b/i,
   /\bstatus 401 unauthorized: could not parse your authentication token\.\s+please try signing in again\b/i,
 ];
 

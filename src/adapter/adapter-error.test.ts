@@ -37,6 +37,7 @@ describe("adapter-error: engine auth classification", () => {
     "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
     "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
     "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+    "Error loading config.toml: Your authentication session could not be refreshed automatically. Please log out and sign in again.",
     "unexpected status 401 Unauthorized: Could not parse your authentication token. Please try signing in again., url: https://example.test/models",
   ]) {
     test(`Codex sign-in request is engine_unauthenticated: ${message.slice(0, 100)}`, () => {
@@ -53,6 +54,7 @@ describe("adapter-error: engine auth classification", () => {
     for (const message of [
       "unexpected status 401 Unauthorized: Missing scope for this request.",
       "Your access token could not be refreshed because the server is unavailable. Please try again later.",
+      "Error loading config.toml: Your authentication session could not be refreshed automatically. Please try again later.",
     ]) {
       assert.equal(adapterRunError(message, failed({}), "codex").openai.status, 500);
     }
