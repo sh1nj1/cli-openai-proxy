@@ -32,6 +32,34 @@ describe("adapter-error: engine auth classification", () => {
     assert.equal(adapterRunError(transient, failed({ errorFamily: "transient_upstream" }), "codex").openai.status, 429);
   });
 
+  for (const message of [
+    "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+    "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+    "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
+    "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+    "Error loading config.toml: Your authentication session could not be refreshed automatically. Please log out and sign in again.",
+    "unexpected status 401 Unauthorized: Could not parse your authentication token. Please try signing in again., url: https://example.test/models",
+  ]) {
+    test(`Codex sign-in request is engine_unauthenticated: ${message.slice(0, 100)}`, () => {
+      const shape = openaiErrorFromError(adapterRunError(message, failed({}), "codex"));
+      assert.equal(shape.status, 401);
+      assert.equal(shape.code, "engine_unauthenticated");
+      assert.equal(shape.engine, "codex");
+      assert.equal(shape.message, message);
+      assert.equal(adapterRunError(message, failed({}), "codex_custom").openai.status, 500);
+    });
+  }
+
+  test("a Codex auth failure that does not ask for a sign-in stays a server error", () => {
+    for (const message of [
+      "unexpected status 401 Unauthorized: Missing scope for this request.",
+      "Your access token could not be refreshed because the server is unavailable. Please try again later.",
+      "Error loading config.toml: Your authentication session could not be refreshed automatically. Please try again later.",
+    ]) {
+      assert.equal(adapterRunError(message, failed({}), "codex").openai.status, 500);
+    }
+  });
+
   test("engine is omitted for failures that are not an auth problem", () => {
     const quota = adapterRunError("limit", failed({ errorCode: "provider_quota" }), "claude");
     assert.equal(openaiErrorFromError(quota).engine, undefined);
