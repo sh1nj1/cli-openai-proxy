@@ -256,18 +256,18 @@ test("unregistered paperclip/* model returns 404 model_not_found (never runs Cla
   assert.match(res.body, /paperclip\/definitely_not_registered/, "error names the requested model");
 });
 
-test("an unauthenticated CLI returns 401 engine_unauthenticated naming the engine", async () => {
+test("a Codex token refresh failure returns 401 engine_unauthenticated naming the engine", async () => {
   // Collavre drives the matching /v1/auth flow off this payload, so the code must
   // be machine-distinguishable from a bad proxy key and must name the engine.
-  const authMsg = "Invalid API key. Please run /login to authenticate.";
+  const authMsg = "Your access token could not be refreshed. Please log out and sign in again.";
   const authExecute: AdapterExecute = async () => ({
     exitCode: 1, signal: null, timedOut: false,
-    errorMessage: authMsg, errorCode: "claude_auth_required",
+    errorMessage: authMsg,
   });
   const orig = runnerFactory.create;
   runnerFactory.create = (model: string) =>
     model.startsWith("paperclip/")
-      ? new PaperclipRunner(authExecute, { engine: "cli" }, { engine: "codex" })
+      ? new PaperclipRunner(authExecute, { engine: "cli" }, { engine: "codex", outputMode: "codex-jsonl" })
       : orig(model);
 
   try {
