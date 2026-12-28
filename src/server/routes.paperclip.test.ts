@@ -306,6 +306,42 @@ test("a Codex token refresh failure returns 401 engine_unauthenticated naming th
   }
 });
 
+test("a streaming Codex re-login prompt names the engine in-band when model refresh also got a 401", async () => {
+  // The rejected token also fails Codex's model list refresh. That stays on stderr;
+  // the final error alone decides what the caller sees.
+  const authMsg = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.";
+  const authExecute: AdapterExecute = async (ctx) => {
+    await ctx.onLog("stderr", "ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 401 Unauthorized\n");
+    return { exitCode: 1, signal: null, timedOut: false, errorMessage: authMsg };
+  };
+  const orig = runnerFactory.create;
+  runnerFactory.create = () => new PaperclipRunner(
+    authExecute, { engine: "cli" }, { engine: "codex", outputMode: "codex-jsonl" },
+  );
+
+  try {
+    const req = {
+      app: { locals: { cliProxyRole: "gateway", authUiEnabled: true } },
+      headers: {},
+      body: { model: "paperclip/codex_local", stream: true,
+	messages: [{ role: "user", content: "hi" }] },
+    } as unknown as Request;
+    const res = fakeRes();
+
+    await handleChatCompletions(req, res);
+
+    const errors = res.body.split("\n")
+      .filter((line) => line.startsWith("data: {"))
+      .map((line) => JSON.parse(line.slice(6)).error)
+      .filter(Boolean);
+    assert.deepEqual(errors.map(({ message, code, engine, auth_url }) => ({ message, code, engine, auth_url })), [
+      { message: authMsg, code: "engine_unauthenticated", engine: "codex", auth_url: "/auth?engine=codex" },
+    ]);
+  } finally {
+    runnerFactory.create = orig;
+  }
+});
+
 test("a streaming auth error carries the same relative auth UI link in-band", async () => {
   const authExecute: AdapterExecute = async () => ({
     exitCode: 1, signal: null, timedOut: false,

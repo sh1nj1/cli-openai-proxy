@@ -59,8 +59,12 @@ export function engineUnauthenticatedError(engine: string, message: string): Ada
   return new AdapterRunError(message, unauthenticatedShape(engine));
 }
 
-// Codex can ask for a fresh login without setting an adapter auth code.
-const CODEX_RELOGIN_RE = /\byour access token could not be refreshed\.\s+please log out and sign in again\b/i;
+// Codex can ask for a fresh login without setting an adapter auth code: when the
+// refresh token is no longer usable, or when the backend rejects the access token.
+const CODEX_RELOGIN_RES = [
+  /\byour access token could not be refreshed(?: because [^.]+)?\.\s+please (?:log out and )?sign in again\b/i,
+  /\bstatus 401 unauthorized: could not parse your authentication token\.\s+please try signing in again\b/i,
+];
 
 // The Codex adapter files a model that is at capacity under the same
 // `provider_quota` code as an exhausted usage limit, so a caller would wait
@@ -86,7 +90,7 @@ function mapToOpenAI(message: string, result: AdapterExecutionResult, engine?: s
   const family = result.errorFamily ?? null;
 
   let shape: OpenAIErrorShape;
-  if (code === "claude_auth_required" || (engine === "codex" && CODEX_RELOGIN_RE.test(message))) {
+  if (code === "claude_auth_required" || (engine === "codex" && CODEX_RELOGIN_RES.some((re) => re.test(message)))) {
     shape = unauthenticatedShape(engine);
   } else if (code === "model_not_found") {
     shape = { status: 404, type: "invalid_request_error", code: "model_not_found" };
